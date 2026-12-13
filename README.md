@@ -166,9 +166,9 @@ The interface uses a small JSON API that scripts can use too: `GET /api/state`, 
 
 ### wow.export restarts
 
-wow.export's Maps tab keeps the exporter code it loaded at start. Before an export, MapForge compares the exporter
-files (`JATWorldBuilder.js`, `tab_maps.js`, `FogDataProvider.js`) with the start time of the wow.export set in
-Settings and restarts that instance when they are newer and it is idle (setting *Restart wow.export after exporter
+wow.export keeps the code it loaded at start (its Maps tab keeps the exporter). Before an export, MapForge compares
+wow.export's code (`src/js/**/*.js`: the exporter, the light model, the map viewer) with the start time of the
+wow.export set in Settings and restarts that instance when they are newer and it is idle (setting *Restart wow.export after exporter
 changes*). Other wow.export instances are never touched.
 
 ## Known limits

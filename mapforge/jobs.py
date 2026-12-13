@@ -463,8 +463,7 @@ def launch_wowexport(cfg):
                 raise
 
 
-# wow.export's Maps tab keeps the exporter modules it loaded at start: after a change to them the instance must restart
-EXPORTER_FILES = ("src/js/3D/exporters/JATWorldBuilder.js", "src/js/modules/tab_maps.js", "src/js/map-viewer/FogDataProvider.js")
+# wow.export keeps the code it loaded at start (its Maps tab keeps the exporter): after a change the instance must restart
 
 
 def _restart_if_stale(ctx, port):
@@ -473,7 +472,13 @@ def _restart_if_stale(ctx, port):
     if not rt or not pids or not ctx.cfg.get("restart_wowexport_on_change", True):
         return
     started = min((t for t in (procs.start_time(p) for p in pids) if t), default=None)
-    newer = [f for f in EXPORTER_FILES if os.path.isfile(os.path.join(rt, f)) and started and os.path.getmtime(os.path.join(rt, f)) > started]
+    # any of wow.export's code (the exporter, the light model, the map viewer...) newer than the running instance
+    newer = []
+    if started:
+        for dp, _, fs in os.walk(os.path.join(rt, "src", "js")):
+            newer += [os.path.relpath(os.path.join(dp, f), rt).replace("\\", "/") for f in fs
+                      if f.endswith(".js") and os.path.getmtime(os.path.join(dp, f)) > started]
+    newer = newer[:6] + (["..."] if len(newer) > 6 else [])
     if not newer:
         return
     try:
