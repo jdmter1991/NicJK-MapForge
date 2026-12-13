@@ -7,7 +7,8 @@ the game with screenshots and package it as a pk3. Several maps run as a batch q
 progress and log, failed jobs continue from the step that failed, and a running job can be paused (its processes
 are suspended, for example while recording) and resumed.
 
-It also relights compiled **BSP maps** with DevoGI (DevoQ3Map2's `-devogi` lightmap bake), tests and packages them.
+It also relights compiled **BSP maps** with DevoGI (DevoQ3Map2's `-devogi` lightmap bake), tests and packages them,
+and **prebakes** DevoGI lighting for many maps at once, like DevoJK's Precompile tool.
 
 ![Queue with a finished map, its export summary, player starts and game-test contact sheet](docs/screenshots/queue_done.png)
 
@@ -87,6 +88,31 @@ and *extreme* bakes are accepted at any in-game DevoGI settings; a *normal* bake
 to rebake. So the BSP tab takes the **in-game path** (read from the file's path after `maps/` when left empty) and, for
 stock or already-released maps, **include the BSP in the pk3** can be unticked: the pk3 then holds only the bake.
 
+### DevoGI prebake (many maps at once)
+
+The **DevoGI prebake** tab works like DevoJK's *Precompile* tool, so players don't wait for the game to bake a map on
+first load:
+
+1. It lists every map the game can load: the original game's and those in map packs (pk3 files and loose maps) in
+   `base` and the mod folder. Each line shows the pk3 it comes from, or its existing bakes and their size. Rend2 maps
+   (`*.hdr` / `*.raw` lightmaps) are marked *not recommended*, and **All** skips them.
+2. Tick maps (**All**, **None**, **Not baked**, or the filter), choose **Low spec**, **High spec** or **Both**.
+3. **Prebake**: the maps bake one after another with DevoQ3Map2 (one job each in the queue, with its log), and
+   **Stop** ends the bake that runs and the ones still waiting.
+
+The bake settings come from the player's NicJK config (Settings: *Player config*, by default
+`<GameData>/<mod>/<mod>.cfg`): every `r_devoGI_*` setting found there, and the game's own default for the rest
+(scale 12, 128 rays, 16 bounces, ...), all passed to DevoQ3Map2. So the files are exactly what the game expects;
+change bake settings in the game first, then prebake. The files go to `maps/<map>_LO_GI.DAT` / `_HI_GI.DAT` in
+the *Prebake output folder* (by default the test home's mod folder; set it to the game's mod folder to bake for
+play). Maps inside pk3 files are read from there; nothing is extracted.
+
+The computer doesn't go to sleep while any job runs. **Go to sleep after the bake is finished** counts down 30
+seconds when the queue is done, then puts the computer to sleep; **Cancel** (or Esc) keeps it awake, **Sleep now**
+doesn't wait. **Guess missing lights** (off by default, as in DevoJK's tool) is for old maps made before DevoJK.
+
+![DevoGI prebake](docs/screenshots/prebake.png)
+
 ### Controls
 
 - **Pause / Resume** (running job): suspends the step's processes (the bake, the game, or wow.export's own processes
@@ -134,6 +160,9 @@ The interface uses a small JSON API that scripts can use too: `GET /api/state`, 
   starts, DevoGI GI + sun shadow + AO bake 2 min, game test with 4 screenshots (the renderer loaded the AO, GI and
   shadow files), 27 MB pk3. Pause / resume during the export, and *Retry* after closing the tool mid-step.
 - **mp/duel1** (stock BSP) relit with DevoQ3Map2 `-devogi -fast`: 73 min on a busy machine, `_LO_GI.DAT` in a pk3.
+  The DevoGI port of NicJK loads such a bake with no rebake.
+- **Prebake** of `mp/duel1` from the game's pk3 with a test config's settings: `maps/mp/duel1_LO_GI.DAT`, and
+  `mapcompiler -devogi -check` reports it *ok* for those settings and *settings changed* for others.
 
 ### wow.export restarts
 
@@ -144,6 +173,8 @@ changes*). Other wow.export instances are never touched.
 
 ## Known limits
 
+- Prebake does not yet ask about bakes whose textures or shaders changed since (DevoJK's tool asks when it opens);
+  `mapcompiler -devogi -check` tells. Sleep after the bake was not tried for real on the test machine (other work ran).
 - The game test uses the renderer set in Settings. A BSP map's DevoGI bake only shows in game with a renderer that
   has DevoGI (the DevoGI port of NicJK), and WoW maps' own lighting (`maps/<name>.twlight`, packed with the map) needs
   the renderer's WoW lighting mode (`r_tworldWoWLight`); with an older renderer the test still runs, lit the old way.

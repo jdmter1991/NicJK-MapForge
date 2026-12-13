@@ -71,3 +71,9 @@ details { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 6px;
 #toast { position: fixed; bottom: 16px; right: 16px; background: var(--panel2); border: 1px solid var(--accent); padding: 8px 14px; border-radius: 6px; z-index: 20; max-width: 520px; }
 .lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.85); display: flex; align-items: center; justify-content: center; z-index: 30; cursor: zoom-out; }
 .lightbox img { max-width: 96vw; max-height: 94vh; }
+.maplist.tall { height: 330px; }
+.maplist label.pb { flex-direction: row; align-items: center; gap: 8px; margin: 0; padding: 3px 8px; color: var(--text); cursor: pointer; }
+.maplist label.pb:hover { background: var(--panel2); } .maplist label.pb input { width: auto; }
+.maplist label.pb .p { flex: 1; } .maplist label.pb .st { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.maplist label.pb .st.ok { color: var(--ok); } .maplist label.pb.rend2 { opacity: .55; }
+.modal .box.small { width: 380px; }

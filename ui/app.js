@@ -18,6 +18,9 @@ let selJob = null, selStep = null, logOffset = 0, logKey = '';
 $$('#newTabs button').forEach((b) => b.onclick = () => {
 	$$('#newTabs button').forEach((x) => x.classList.toggle('on', x === b));
 	$$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== b.dataset.tab));
+	const pb = b.dataset.tab === 'prebake';
+	$('#opts').classList.toggle('hidden', pb); $('#addBtn').parentElement.classList.toggle('hidden', pb);
+	if (pb && !PB) loadPrebake();
 });
 const tab = () => $('#newTabs button.on').dataset.tab;
 
@@ -136,7 +139,7 @@ function drawQueue() {
 		const cur = S.steps[j.kind].map((k) => j.steps[k]).find((s) => ['running', 'paused', 'failed', 'interrupted', 'stopped'].includes(s.status));
 		const err = cur && ['failed', 'interrupted'].includes(cur.status);
 		return `<div class="job${selJob === j.id ? ' sel' : ''}" data-id="${j.id}">
-			<div class="top"><div><span class="t">${esc(j.map.title || j.map.name)}</span><span class="n">${esc(j.map.name)}${j.kind === 'wow' ? ' &middot; map ' + j.map.id + ' &middot; ' + (j.map.tiles ? j.map.tiles.length + ' tiles' : 'all tiles') + ' &middot; ' + j.map.quality : ' &middot; BSP'}</span></div>
+			<div class="top"><div><span class="t">${esc(j.map.title || j.map.name)}</span><span class="n">${esc(j.map.name)}${j.kind === 'wow' ? ' &middot; map ' + j.map.id + ' &middot; ' + (j.map.tiles ? j.map.tiles.length + ' tiles' : 'all tiles') + ' &middot; ' + j.map.quality : j.kind === 'prebake' ? ' &middot; DevoGI prebake, ' + j.options.spec + ' spec' : ' &middot; BSP'}</span></div>
 			<div class="btns"><span class="badge st-${j.state}">${j.state}</span>${jobButtons(j)}</div></div>
 			<div class="steps">${steps}</div>
 			${cur?.msg ? `<div class="msg${err ? ' err' : ''}">${esc(cur.msg)}</div>` : ''}</div>`;
@@ -246,7 +249,66 @@ function drawHeader() {
 }
 async function refresh() {
 	try { S = await api('/api/state'); } catch (e) { $('#wowPill').textContent = 'tool server not answering'; return; }
-	drawHeader(); drawQueue(); drawDetail(); pollLog();
+	drawHeader(); drawQueue(); drawDetail(); pollLog(); drawSleep();
 }
 $('#oCmds').value = 'togglemenu; team free; wait 300; cg_thirdperson 1; cg_thirdpersonangle 0; wait 120; screenshot; wait 100; cg_thirdpersonangle 180; wait 60; screenshot; wait 100; cg_thirdperson 0; noclip; wait 30; +moveup; wait 120; -moveup; +lookdown; wait 25; -lookdown; wait 60; screenshot; wait 100; +left; wait 90; -left; wait 60; screenshot; wait 100';
 refresh(); setInterval(refresh, 1200);
+
+// ---------------------------------------------------------------- DevoGI prebake
+let PB = null;
+const pbSel = new Set();
+const fmtMB = (b) => b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB';
+async function loadPrebake() {
+	$('#pbList').innerHTML = '<div class="hint">scanning the game folders...</div>';
+	try { PB = await api('/api/prebake/maps'); } catch (e) { $('#pbList').innerHTML = `<div class="hint">${esc(e.message)}</div>`; return; }
+	const src = PB.fromConfig.length ? `${PB.fromConfig.length} settings from <code>${esc(PB.config)}</code>` : `the game's defaults (none in <code>${esc(PB.config)}</code>${PB.configExists ? '' : ', file not found'})`;
+	$('#pbInfo').innerHTML = `Settings: ${src}; scale ${esc(PB.settings.r_devoGI_scale)}, rays ${esc(PB.settings.r_devoGI_rays)}, bounces ${esc(PB.settings.r_devoGI_bounces)}.<br>Output: <code>${esc(PB.out)}</code>`;
+	drawPrebake();
+}
+const pbCount = () => { $('#pbCount').textContent = `${pbSel.size} of ${PB.maps.length} ticked`; };
+function drawPrebake() {
+	if (!PB) return;
+	const q = $('#pbFilter').value.trim().toLowerCase();
+	const list = PB.maps.filter((m) => !q || m.path.toLowerCase().includes(q) || m.source.toLowerCase().includes(q));
+	$('#pbList').innerHTML = list.map((m) => {
+		const st = [m.low && 'low ' + fmtMB(m.low.bytes), m.high && 'high ' + fmtMB(m.high.bytes)].filter(Boolean).join(', ');
+		const label = m.rend2 ? 'Rend2 map, *.HDR / *.RAW: not recommended' : st ? 'baked: ' + st : esc(m.source.split('/').pop());
+		return `<label class="pb${m.rend2 ? ' rend2' : ''}" title="${esc(m.source)}"><input type="checkbox" data-p="${esc(m.path)}"${pbSel.has(m.path) ? ' checked' : ''}><span class="p">${esc(m.path)}</span><span class="st${st ? ' ok' : ''}">${label}</span></label>`;
+	}).join('') || '<div class="hint">no maps</div>';
+	pbCount();
+}
+$('#pbFilter').oninput = drawPrebake;
+$('#pbReload').onclick = loadPrebake;
+$('#pbList').onchange = (e) => {
+	const c = e.target.closest('input[data-p]');
+	if (!c) return;
+	if (c.checked) pbSel.add(c.dataset.p); else pbSel.delete(c.dataset.p);
+	pbCount();
+};
+$('#pbAll').onclick = () => { PB.maps.forEach((m) => { if (!m.rend2) pbSel.add(m.path); }); drawPrebake(); };
+$('#pbNone').onclick = () => { pbSel.clear(); drawPrebake(); };
+$('#pbMissing').onclick = () => {
+	pbSel.clear();
+	const sp = $('#pbSpec').value;
+	PB.maps.forEach((m) => { if (!m.rend2 && ((sp !== 'high' && !m.low) || (sp !== 'low' && !m.high))) pbSel.add(m.path); });
+	drawPrebake();
+};
+$('#pbGo').onclick = async () => {
+	if (!pbSel.size) return toast('tick the maps to bake');
+	const maps = PB.maps.filter((m) => pbSel.has(m.path));
+	const files = Object.fromEntries(maps.filter((m) => m.file).map((m) => [m.path, m.file]));
+	try {
+		const r = await api('/api/prebake', { maps: maps.map((m) => m.path), files, spec: $('#pbSpec').value, guess: $('#pbGuess').checked, sleep: $('#pbSleep').checked });
+		toast(r.added + ' maps queued for prebake');
+		refresh();
+	} catch (e) { toast(e.message, 6000); }
+};
+$('#pbStop').onclick = async () => { try { toast((await api('/api/prebake/stop', {})).msg); refresh(); } catch (e) { toast(e.message); } };
+$('#sleepCancel').onclick = () => api('/api/sleep', { action: 'cancel' }).then(refresh);
+$('#sleepNow').onclick = () => api('/api/sleep', { action: 'now' });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#sleepBox').classList.contains('hidden')) $('#sleepCancel').click(); });
+function drawSleep() {
+	const on = !!S.sleepAt;
+	$('#sleepBox').classList.toggle('hidden', !on);
+	if (on) $('#sleepN').textContent = Math.max(0, Math.round(S.sleepAt - S.now));
+}

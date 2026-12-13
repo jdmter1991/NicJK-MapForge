@@ -24,6 +24,7 @@
 			<button data-tab="wow" class="on">WoW map</button>
 			<button data-tab="list">Batch list</button>
 			<button data-tab="bsp">BSP map</button>
+			<button data-tab="prebake">DevoGI prebake</button>
 		</div>
 		<div class="panel" data-panel="wow">
 			<div class="row"><input id="mapSearch" placeholder="Search WoW maps (name, folder or id)..." autocomplete="off"><button id="mapsLoad" class="small">Load list</button></div>
@@ -55,6 +56,20 @@
 				<label class="check"><input type="checkbox" id="bLive"> high spec (live lights: _HI_GI.DAT)</label>
 				<label class="check"><input type="checkbox" id="bShip" checked> include the BSP in the pk3 (untick for stock maps: only the bake is packed)</label>
 			</div>
+		</div>
+		<div class="panel hidden" data-panel="prebake">
+			<p class="muted">Bake DevoGI lighting for many BSP maps in one go, like DevoJK's Precompile tool: tick maps, choose the spec, <b>Prebake</b>. They bake one after another with DevoQ3Map2, with the bake settings of the player's config, so the game loads them instead of baking on first load. Files: <code>maps/&lt;map&gt;_LO_GI.DAT</code> (high spec: <code>_HI_GI.DAT</code>) in the output folder.</p>
+			<div id="pbInfo" class="muted"></div>
+			<div class="row tight"><input id="pbFilter" placeholder="Filter maps..." autocomplete="off"><button id="pbReload" class="small">Reload</button></div>
+			<div class="row tight"><button id="pbAll" class="small">All</button><button id="pbNone" class="small">None</button><button id="pbMissing" class="small">Not baked</button><span id="pbCount" class="muted"></span></div>
+			<div id="pbList" class="maplist tall"><div class="hint">loading...</div></div>
+			<div class="grid2">
+				<label>Spec<select id="pbSpec"><option value="low" selected>Low spec (_LO_GI.DAT)</option><option value="high">High spec (_HI_GI.DAT)</option><option value="both">Both</option></select></label>
+				<span></span>
+				<label class="check"><input type="checkbox" id="pbGuess"> guess missing lights (old maps only)</label>
+				<label class="check"><input type="checkbox" id="pbSleep"> go to sleep after the bake is finished</label>
+			</div>
+			<div class="row end"><button id="pbStop" class="danger">Stop</button><button id="pbGo" class="primary">Prebake</button></div>
 		</div>
 		<details id="opts" open>
 			<summary>Steps and options</summary>
@@ -93,6 +108,7 @@
 	</div>
 </div>
 <div id="toast" class="hidden"></div>
+<div id="sleepBox" class="modal hidden"><div class="box small"><h2>Going to sleep in <span id="sleepN">30</span> s</h2><p class="muted">The prebake is finished.</p><div class="row end"><button id="sleepCancel">Cancel</button><button id="sleepNow" class="primary">Sleep now</button></div></div></div>
 <script src="/ui/app.js"></script>
 </body>
 </html>

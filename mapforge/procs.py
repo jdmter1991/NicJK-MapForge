@@ -139,3 +139,16 @@ def kill_tree(pid):
 
 def kill(pids):
     return _each(pids, PROCESS_TERMINATE, lambda h: 0 if k32.TerminateProcess(h, 1) else 1) if IS_WIN else 0
+
+
+def keep_awake(on):
+    """While on, Windows does not go to sleep (the display may still turn off)."""
+    if IS_WIN:
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        k32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+
+
+def sleep_computer():
+    """Put the computer to sleep (not hibernate)."""
+    if IS_WIN:
+        ctypes.WinDLL("powrprof").SetSuspendState(False, False, False)

@@ -27,8 +27,9 @@ WORK = os.path.join(ROOT, "work")
 JOBS = os.path.join(WORK, "jobs")
 
 STEPS = {"wow": ["source", "export", "collision", "lighting", "test", "package"],
-         "bsp": ["bsplight", "test", "package"]}
-LABELS = {"source": "wow.export + WoW data", "export": "Export (tiles -> tworld)", "collision": "Collision BSP + player starts",
+         "bsp": ["bsplight", "test", "package"],
+         "prebake": ["prebake"]}
+LABELS = {"prebake": "DevoGI prebake", "source": "wow.export + WoW data", "export": "Export (tiles -> tworld)", "collision": "Collision BSP + player starts",
           "lighting": "Lighting bake", "bsplight": "DevoGI lightmap bake", "test": "Game test", "package": "Package pk3"}
 
 DEFAULT_TEST = ("togglemenu; team free; wait 300; cg_thirdperson 1; cg_thirdpersonangle 0; wait 120; screenshot; wait 100; "
@@ -37,7 +38,7 @@ DEFAULT_TEST = ("togglemenu; team free; wait 300; cg_thirdperson 1; cg_thirdpers
 
 DEFAULT_OPTIONS = {"lighting": "devogi", "rays": 128, "shadow_size": 8192, "rebuild": False, "rebuild_collision": False,
                    "test": True, "test_cmds": DEFAULT_TEST, "package": True, "bsp_preset": "normal", "bsp_live": False,
-                   "ship_bsp": True}
+                   "ship_bsp": True, "spec": "low", "guess": False}
 
 
 class StepError(Exception):
@@ -255,6 +256,8 @@ class Runner:
         self._suspended = {}  # job id -> pids
         self._last_save = 0
         self.wake = threading.Event()
+        self.sleep_when_done = False
+        self.sleep_at = None  # time the computer goes to sleep (a 30 s countdown the interface can cancel)
         threading.Thread(target=self._loop, daemon=True).start()
 
     # --- control
@@ -357,12 +360,25 @@ class Runner:
         return None
 
     def _loop(self):
+        busy = False
         while True:
             j = self._next()
             if not j:
-                self.wake.wait(2.0)
+                if busy:
+                    busy = False
+                    procs.keep_awake(False)
+                    if self.sleep_when_done:  # the queue ran dry: count down, then sleep (cancel in the interface)
+                        self.sleep_when_done = False
+                        self.sleep_at = now() + 30
+                if self.sleep_at and now() >= self.sleep_at:
+                    self.sleep_at = None
+                    procs.sleep_computer()
+                self.wake.wait(1.0)
                 self.wake.clear()
                 continue
+            if not busy:
+                busy = True
+                procs.keep_awake(True)  # no sleep while a job runs
             self._run_job(j)
 
     def _run_job(self, j):
@@ -713,6 +729,113 @@ def step_bsplight(ctx):
     ctx.progress(1.0, ", ".join(os.path.basename(f) for f in new))
 
 
+# --- DevoGI prebake (DevoJK's Precompile tool: bake maps one after another with the player's settings)
+
+# the game's defaults (NicJK DevoGI port, tr_devogi.cpp) and the matching mapcompiler option of each setting
+DEVOGI_SETTINGS = [  # cvar, default, option
+    ("r_devoGI_scale", "12", "-scale"), ("r_devoGI_rays", "128", "-rays"), ("r_devoGI_bounces", "16", "-bounces"),
+    ("r_devoGI_liveBounces", "24", "-livebounces"), ("r_devoGI_lampBoost", "1.5", "-lampboost"),
+    ("r_devoGI_normalMaps", "1", "-normalmaps"), ("r_devoGI_liveSky", "6", "-livesky"), ("r_devoGI_aa", "2.0", "-aa"),
+    ("r_devoGI_sheen", "0.12", "-sheen"), ("r_devoGI_intensity", "1.0", "-intensity"), ("r_devoGI_exposure", "1.0", "-exposure"),
+    ("r_devoGI_sky", "0.5", "-sky"), ("r_devoGI_saturation", "1.6", "-saturation"), ("r_devoGI_ao", "1.6", "-ao"),
+    ("r_devoGI_aoDistance", "256", "-aodistance"), ("r_devoGI_aoDirect", "0.15", "-aodirect"),
+    ("r_devoLights_glow", "4000", "-glow"), ("r_devoGI_relight", "1", "-relight"), ("r_devoGI_entityLights", "1", "-entitylights"),
+]
+
+
+def player_config(cfg):
+    p = config.path(cfg, "player_config")
+    if not p:
+        base = config.path(cfg, "ja_basepath")
+        p = os.path.join(base, cfg.get("mod") or "nicjk", (cfg.get("mod") or "nicjk") + ".cfg") if base else ""
+    return p
+
+
+def devogi_settings(cfg):
+    """The bake settings the game will use: the player's config (seta lines), else the game's defaults."""
+    vals = {c: d for c, d, _ in DEVOGI_SETTINGS}
+    p = player_config(cfg)
+    found = {}
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = re.match(r'\s*seta?\s+(\S+)\s+"?([^"\r\n]*)"?', line)
+                if m and m.group(1).lower() in {c.lower() for c in vals}:
+                    key = next(c for c in vals if c.lower() == m.group(1).lower())
+                    vals[key] = found[key] = m.group(2).strip()
+    except OSError:
+        pass
+    return vals, found, p
+
+
+def step_prebake(ctx):
+    exe = ctx.p("devoq3map2")
+    if not exe or not os.path.isfile(exe):
+        raise StepError("DevoQ3Map2's mapcompiler.exe is not set in Settings (tools/build_devoq3map2.bat builds it)")
+    out_root = ctx.p("prebake_out") or ctx.game
+    path = ctx.mapfile
+    vals, found, cfgfile = devogi_settings(ctx.cfg)
+    ctx.log("settings from %s: %s" % (cfgfile, ", ".join("%s %s" % (k, v) for k, v in found.items()) or "none there, the game's defaults"))
+    o = ctx.job["options"]
+    specs = {"low": [False], "high": [True], "both": [False, True]}.get(o.get("spec", "low"), [False])
+    made = []
+    for i, live in enumerate(specs):
+        dat = os.path.join(out_root, "maps", *path.split("/")) + ("_HI_GI.DAT" if live else "_LO_GI.DAT")
+        os.makedirs(os.path.dirname(dat), exist_ok=True)
+        args = [exe, "-game", "ja", "-fs_basepath", ctx.p("ja_basepath"), "-fs_game", ctx.cfg.get("mod") or "nicjk", "-devogi"]
+        for c, _, opt in DEVOGI_SETTINGS:
+            args += [opt, vals[c]]
+        if o.get("guess"):
+            args.append("-guesslights")
+        if live:
+            args.append("-live")
+        args += ["-out", dat]
+        src = ctx.job["map"].get("bsp") or ""
+        args.append(src if src and os.path.isfile(src) else "maps/%s.bsp" % path)  # a pk3 map is read from the game's files
+        ctx.progress(i / len(specs), "baking %s (%s spec)" % (path, "high" if live else "low"))
+        ctx.run(args, cwd=os.path.dirname(exe))
+        if not os.path.isfile(dat):
+            raise StepError("the bake wrote no %s" % dat)
+        made.append(dat)
+    ctx.job["result"]["prebake"] = {"files": made, "settings": vals, "config": cfgfile}
+    ctx.progress(1.0, ", ".join("%s (%.0f MB)" % (os.path.basename(f), os.path.getsize(f) / 1e6) for f in made))
+
+
+def list_maps(cfg):
+    """Every map the game can load from base/ and the mod folder (pk3s, then loose files; later ones win), with the
+    state of its bakes in the prebake folder. Rend2 maps (external *.hdr / *.raw lightmaps) are marked."""
+    base = config.path(cfg, "ja_basepath")
+    mod = cfg.get("mod") or "nicjk"
+    out_root = config.path(cfg, "prebake_out") or os.path.join(config.path(cfg, "ja_home"), mod)
+    maps, extra = {}, set()
+    for folder in [os.path.join(base, "base"), os.path.join(base, mod)] if base else []:
+        if not os.path.isdir(folder):
+            continue
+        for pk in sorted(glob.glob(os.path.join(folder, "*.pk3")), key=lambda x: os.path.basename(x).lower()):
+            try:
+                names = zipfile.ZipFile(pk).namelist()
+            except (OSError, zipfile.BadZipFile):
+                continue
+            for n in names:
+                low = n.lower()
+                if low.startswith("maps/") and low.endswith(".bsp"):
+                    maps[n[5:-4]] = {"path": n[5:-4], "source": os.path.relpath(pk, base).replace("\\", "/")}
+                elif low.startswith("maps/") and low.endswith((".hdr", ".raw")):
+                    extra.add(low[5:].split("/")[0])
+        for f in glob.glob(os.path.join(folder, "maps", "**", "*.bsp"), recursive=True):
+            rel = os.path.relpath(f, os.path.join(folder, "maps")).replace("\\", "/")[:-4]
+            maps[rel] = {"path": rel, "source": os.path.relpath(f, base).replace("\\", "/"), "file": f}
+    out = []
+    for k in sorted(maps, key=str.lower):
+        m = maps[k]
+        m["rend2"] = k.lower().split("/")[-1] in extra or k.lower() in extra
+        for spec, suf in (("low", "_LO_GI.DAT"), ("high", "_HI_GI.DAT")):
+            dat = os.path.join(out_root, "maps", *k.split("/")) + suf
+            m[spec] = {"bytes": os.path.getsize(dat), "time": os.path.getmtime(dat)} if os.path.isfile(dat) else None
+        out.append(m)
+    return {"maps": out, "out": out_root}
+
+
 # --- game test
 
 def _lock_lines(path):
@@ -927,7 +1050,7 @@ def step_package(ctx):
     ctx.progress(1.0, "%d files, %.1f MB" % (len(files), size / 1e6))
 
 
-STEP_FUNCS = {"source": step_source, "export": step_export, "collision": step_collision, "lighting": step_lighting,
+STEP_FUNCS = {"prebake": step_prebake, "source": step_source, "export": step_export, "collision": step_collision, "lighting": step_lighting,
               "bsplight": step_bsplight, "test": step_test, "package": step_package}
 
 

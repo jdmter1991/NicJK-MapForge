@@ -92,6 +92,13 @@ def main():
         # no user names in published pictures
         pg.js(r"document.querySelectorAll('#setFields input').forEach(i => i.value = i.value.replace(/([A-Za-z]:[\\/]Users[\\/])[^\\/]+/i, '$1you'))")
         pg.shot("settings.png")
+        # the DevoGI prebake tab with a few stock maps ticked
+        pg.js("document.querySelector('#setCancel').click(); document.querySelector('#newTabs button[data-tab=\"prebake\"]').click()")
+        pg.wait("!!document.querySelector('#pbList label.pb')", 120)
+        pg.js("""const f = document.querySelector('#pbFilter'); f.value = 'mp/'; f.oninput();
+            [...document.querySelectorAll('#pbList input[data-p]')].filter(i => /duel[1-3]$|ffa5$/.test(i.dataset.p)).forEach(i => i.click());""")
+        time.sleep(1)
+        pg.shot("prebake.png")
     finally:
         try:  # close the whole headless browser (ending the launcher alone leaves it running on the port)
             v = json.loads(urllib.request.urlopen("http://127.0.0.1:%d/json/version" % PORT, timeout=3).read())

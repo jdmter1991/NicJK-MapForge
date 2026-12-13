@@ -48,7 +48,8 @@ class App:
                 "active": active[0] if active else None, "activeStep": active[1].step if active else None,
                 "queueRunning": self.store.queue_running, "wow": self.wow, "labels": jobs.LABELS, "steps": jobs.STEPS,
                 "checks": config.check(c), "lock": jobs._lock_lines(config.path(c, "bench_lock")) if c.get("bench_lock") else [],
-                "games": [n for _, n in procs.by_name_prefix("nicjk")]}
+                "games": [n for _, n in procs.by_name_prefix("nicjk")],
+                "sleepAt": self.runner.sleep_at, "sleepWhenDone": self.runner.sleep_when_done, "now": __import__("time").time()}
 
 
 APP = None
@@ -120,6 +121,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not full.startswith(os.path.normpath(base)):
                     return self._send(403, {"error": "no"})
                 return self._file(full)
+            if p == "/api/prebake/maps":
+                c = config.load()
+                r = jobs.list_maps(c)
+                vals, found, cfgfile = jobs.devogi_settings(c)
+                r.update(settings=vals, fromConfig=sorted(found), config=cfgfile, configExists=os.path.isfile(cfgfile))
+                return self._send(200, r)
             if p == "/api/wow/maps":
                 # from wow.export when it answers; else the last list it gave (work/wow_cache.json)
                 try:
@@ -202,6 +209,33 @@ class Handler(BaseHTTPRequestHandler):
                 if act == "open":
                     os.startfile(s.dir(jid))
                     return self._send(200, {"msg": "opened"})
+            if p == "/api/prebake":
+                # one job per map, in the order given; they run one after another
+                made = []
+                for path in b.get("maps") or []:
+                    path = path.strip().strip("/")
+                    m = {"ingame": path, "name": jobs.slug(path.replace("/", "_")), "title": path + " (prebake)", "bsp": b.get("files", {}).get(path, "")}
+                    made.append(s.add("prebake", m, {"spec": b.get("spec", "low"), "guess": bool(b.get("guess"))}))
+                r.sleep_when_done = bool(b.get("sleep")) and bool(made)
+                r.wake.set()
+                return self._send(200, {"added": len(made)})
+            if p == "/api/prebake/stop":
+                n = 0
+                for j in list(s.jobs.values()):
+                    if j["kind"] == "prebake" and j["state"] in ("queued", "held", "running", "paused"):
+                        r.stop(j["id"])
+                        n += 1
+                r.sleep_when_done = False
+                return self._send(200, {"msg": "stopped %d prebake jobs" % n})
+            if p == "/api/sleep":
+                if b.get("action") == "now":
+                    r.sleep_at = None
+                    r.sleep_when_done = False
+                    procs.sleep_computer()
+                else:
+                    r.sleep_at = None
+                    r.sleep_when_done = bool(b.get("when_done")) if "when_done" in b else False
+                return self._send(200, {"sleepAt": r.sleep_at, "sleepWhenDone": r.sleep_when_done})
             if p == "/api/queue":
                 s.queue_running = bool(b.get("running"))
                 s.save()
