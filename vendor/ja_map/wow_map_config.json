@@ -1,0 +1,39 @@
+{
+ "units_per_metre": 39.37,
+ "origin_m": [
+  0,
+  0,
+  0
+ ],
+ "bsp_writer": {
+  "thickness": 4.0,
+  "leaf_brushes": 96,
+  "max_duplication": 1.35,
+  "max_depth": 40,
+  "min_altitude": 0.05,
+  "merge": true,
+  "bevels": true,
+  "plane_tolerance": 0.05,
+  "line_tolerance": 0.05,
+  "merge_max_corners": 12,
+  "merge_max_extent": 1024.0,
+  "bot_wall_above": 1200.0,
+  "dry_bed_below": -140.0,
+  "bot_water_walls": false,
+  "dry_bed_walls": false
+ },
+ "regions": {
+  "city": {
+   "collision_bounds_m": [
+    [
+     -1000000000.0,
+     -1000000000.0
+    ],
+    [
+     1000000000.0,
+     1000000000.0
+    ]
+   ]
+  }
+ }
+}

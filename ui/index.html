@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NicJK MapForge</title>
+<link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+<header>
+	<div class="brand">NicJK <b>MapForge</b><span class="sub">game map &rarr; NicJK Jedi Academy map</span></div>
+	<div class="status">
+		<span id="wowPill" class="pill">wow.export: ...</span>
+		<button id="wowLaunch" class="small hidden">Start wow.export</button>
+		<button id="wowOpen" class="small hidden">Load WoW data</button>
+		<span id="gamePill" class="pill hidden"></span>
+		<span id="lockPill" class="pill hidden"></span>
+		<button id="queueToggle" class="small"></button>
+		<button id="settingsBtn" class="small">Settings</button>
+	</div>
+</header>
+<main>
+	<section id="left">
+		<div class="tabs" id="newTabs">
+			<button data-tab="wow" class="on">WoW map</button>
+			<button data-tab="list">Batch list</button>
+			<button data-tab="bsp">BSP map</button>
+		</div>
+		<div class="panel" data-panel="wow">
+			<div class="row"><input id="mapSearch" placeholder="Search WoW maps (name, folder or id)..." autocomplete="off"><button id="mapsLoad" class="small">Load list</button></div>
+			<div id="mapList" class="maplist"><div class="hint">Start wow.export and load the WoW data, then <i>Load list</i>. Or type the map's id and folder below.</div></div>
+			<div class="grid2">
+				<label>Map id<input id="fId" type="number"></label>
+				<label>Folder<input id="fDir"></label>
+				<label>JA map name<input id="fName" placeholder="wow_..."></label>
+				<label>Title<input id="fTitle"></label>
+				<label>Terrain texture quality<select id="fQuality"><option>512</option><option>1024</option><option selected>2048</option><option>4096</option><option>8192</option></select></label>
+				<label>Tiles<span class="row"><span id="tileCount" class="muted">all tiles with terrain</span><button id="tilesLoad" class="small">Pick tiles</button></span></label>
+			</div>
+			<div id="tilePicker" class="hidden">
+				<div class="row tight"><button id="tilesAll" class="small">All</button><button id="tilesNone" class="small">None (= all)</button><span class="muted">click or drag to select; empty selection exports every tile</span></div>
+				<canvas id="tileCanvas" width="448" height="448"></canvas>
+			</div>
+		</div>
+		<div class="panel hidden" data-panel="list">
+			<p class="muted">One map per line: <code>id|folder|name|title|quality|tiles</code> (tiles: comma list of indices y*64+x, empty = all). Same format as the earlier batch scripts.</p>
+			<textarea id="listText" rows="10" spellcheck="false" placeholder="3070|3070|wow_seatofpantheon|Seat of the Pantheon|2048|"></textarea>
+		</div>
+		<div class="panel hidden" data-panel="bsp">
+			<p class="muted">Relight a compiled BSP map with DevoGI (DevoQ3Map2 <code>-devogi</code>). The BSP is copied into the test home's maps folder and baked there.</p>
+			<label>BSP file<input id="bPath" placeholder="C:\...\maps\mymap.bsp"></label>
+			<div class="grid2">
+				<label>Map name<input id="bName" placeholder="from the file name"></label>
+				<label>Quality<select id="bPreset"><option value="fast">fast (32 rays, 4 bounces)</option><option value="normal" selected>normal (128 rays, 8 bounces)</option><option value="extreme">extreme</option></select></label>
+				<label class="check"><input type="checkbox" id="bLive"> high spec (live lights: _HI_GI.DAT)</label>
+			</div>
+		</div>
+		<details id="opts" open>
+			<summary>Steps and options</summary>
+			<div class="grid2">
+				<label>Lighting (tworld maps)<select id="oLight">
+					<option value="devogi" selected>DevoGI GI + sun shadow + AO</option>
+					<option value="shadow_ao">sun shadow + AO</option>
+					<option value="shadow">sun shadow only</option>
+					<option value="none">none</option></select></label>
+				<label>GI rays<input id="oRays" type="number" value="128"></label>
+				<label>Sun shadow map size<select id="oShadow"><option>4096</option><option selected>8192</option><option>16384</option></select></label>
+				<label class="check"><input type="checkbox" id="oRebuild"> rebuild from the last export (no new tile export)</label>
+				<label class="check"><input type="checkbox" id="oTest" checked> game test with screenshots</label>
+				<label class="check"><input type="checkbox" id="oPackage" checked> package a pk3</label>
+			</div>
+			<label>Game test console commands <span class="muted">(after the map loads; <code>wait N</code> = frames, <code>screenshot</code>)</span><textarea id="oCmds" rows="3" spellcheck="false"></textarea></label>
+		</details>
+		<div class="row end"><button id="addBtn" class="primary">Add to queue</button></div>
+	</section>
+	<section id="right">
+		<div class="qhead"><h2>Queue</h2><span id="qsum" class="muted"></span></div>
+		<div id="queue"></div>
+		<div id="detail" class="hidden">
+			<div class="dhead"><h2 id="dTitle"></h2><span id="dActions"></span></div>
+			<div id="dResults"></div>
+			<div class="tabs" id="logTabs"></div>
+			<pre id="log"></pre>
+		</div>
+	</section>
+</main>
+<div id="settings" class="modal hidden">
+	<div class="box">
+		<h2>Settings <span class="muted">(saved to config.local.json)</span></h2>
+		<div id="setFields"></div>
+		<div class="row end"><button id="setCancel">Close</button><button id="setSave" class="primary">Save</button></div>
+	</div>
+</div>
+<div id="toast" class="hidden"></div>
+<script src="/ui/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,216 @@
+"""The local web server behind the interface: the UI files and a small JSON API over the job queue.
+Listens on 127.0.0.1 only."""
+import json
+import mimetypes
+import os
+import subprocess
+import sys
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import cdp, config, jobs, procs
+
+UI = os.path.join(config.ROOT, "ui")
+
+
+class App:
+    def __init__(self):
+        self.store = jobs.Store()
+        self.runner = jobs.Runner(self.store)
+        self.maps_cache = None
+        self.wow = {}
+        threading.Thread(target=self._watch_wow, daemon=True).start()
+
+    def _watch_wow(self):
+        import time
+        while True:
+            self.wow = jobs.wow_status(config.load())
+            time.sleep(3)
+
+    def state(self):
+        c = config.load()
+        active = self.runner.active
+        return {"jobs": [self.store.jobs[j] for j in self.store.order if j in self.store.jobs],
+                "active": active[0] if active else None, "activeStep": active[1].step if active else None,
+                "queueRunning": self.store.queue_running, "wow": self.wow, "labels": jobs.LABELS, "steps": jobs.STEPS,
+                "checks": config.check(c), "lock": jobs._lock_lines(config.path(c, "bench_lock")) if c.get("bench_lock") else [],
+                "games": [n for _, n in procs.by_name_prefix("nicjk")]}
+
+
+APP = None
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "MapForge"
+
+    def log_message(self, fmt, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        if not isinstance(body, (bytes, bytearray)):
+            body = json.dumps(body).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _file(self, path):
+        if not os.path.isfile(path):
+            return self._send(404, {"error": "not found"})
+        with open(path, "rb") as f:
+            data = f.read()
+        self._send(200, data, mimetypes.guess_type(path)[0] or "application/octet-stream")
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if not n:
+            return {}
+        return json.loads(self.rfile.read(n).decode("utf-8"))
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        q = dict(urllib.parse.parse_qsl(u.query))
+        p = u.path
+        try:
+            if p == "/" or p.startswith("/ui/"):
+                rel = "index.html" if p == "/" else p[4:]
+                full = os.path.normpath(os.path.join(UI, rel))
+                if not full.startswith(UI):
+                    return self._send(403, {"error": "no"})
+                return self._file(full)
+            if p == "/api/state":
+                return self._send(200, APP.state())
+            if p == "/api/config":
+                c = config.load()
+                return self._send(200, {"values": c, "fields": config.FIELDS, "checks": config.check(c)})
+            if p == "/api/log":
+                f = os.path.join(APP.store.dir(q["job"]), q["step"] + ".log")
+                off = int(q.get("offset") or 0)
+                if not os.path.isfile(f):
+                    return self._send(200, {"text": "", "offset": 0})
+                with open(f, "rb") as fh:
+                    size = os.path.getsize(f)
+                    if off > size:
+                        off = 0
+                    if not q.get("offset") and size > 400000:
+                        off = size - 400000
+                    fh.seek(off)
+                    data = fh.read()
+                return self._send(200, {"text": data.decode("utf-8", errors="replace"), "offset": off + len(data)})
+            if p.startswith("/job/"):  # files of a job: /job/<id>/<file>
+                _, _, jid, *rest = p.split("/")
+                base = APP.store.dir(jid)
+                full = os.path.normpath(os.path.join(base, *map(urllib.parse.unquote, rest)))
+                if not full.startswith(os.path.normpath(base)):
+                    return self._send(403, {"error": "no"})
+                return self._file(full)
+            if p == "/api/wow/maps":
+                if APP.maps_cache is None or q.get("refresh"):
+                    r = cdp.script(int(config.load().get("cdp_port")), "list_maps", timeout=180)
+                    if isinstance(r, dict) and r.get("error"):
+                        return self._send(200, r)
+                    APP.maps_cache = r
+                return self._send(200, APP.maps_cache)
+            if p == "/api/wow/tiles":
+                return self._send(200, cdp.script(int(config.load().get("cdp_port")), "list_tiles", {"dir": q["dir"]}, timeout=60))
+            return self._send(404, {"error": "unknown " + p})
+        except Exception as e:
+            return self._send(500, {"error": "%s: %s" % (type(e).__name__, e)})
+
+    def do_POST(self):
+        p = urllib.parse.urlparse(self.path).path
+        try:
+            b = self._body()
+            r, s = APP.runner, APP.store
+            if p == "/api/jobs":
+                kind = b.get("kind", "wow")
+                if kind == "list":
+                    made = [s.add("wow", m, b.get("options")) for m in jobs.parse_list(b["text"])]
+                    r.wake.set()
+                    return self._send(200, {"added": len(made)})
+                m = b["map"]
+                if kind == "wow":
+                    m = {"id": int(m["id"]), "dir": m["dir"], "name": m.get("name") or "wow_" + jobs.slug(m["dir"]),
+                         "title": m.get("title") or m["dir"], "quality": int(m.get("quality") or 1024), "tiles": m.get("tiles") or None}
+                else:
+                    bsp = m["bsp"].strip().strip('"')
+                    if not os.path.isfile(bsp):
+                        return self._send(400, {"error": "no such file: " + bsp})
+                    m = {"bsp": bsp, "name": m.get("name") or os.path.splitext(os.path.basename(bsp))[0], "title": m.get("title") or ""}
+                j = s.add(kind, m, b.get("options"))
+                r.wake.set()
+                return self._send(200, j)
+            if p.startswith("/api/jobs/"):
+                _, _, _, jid, act = p.split("/")
+                if act == "pause":
+                    return self._send(200, {"msg": r.pause(jid)})
+                if act == "resume":
+                    return self._send(200, {"msg": r.resume(jid)})
+                if act == "stop":
+                    return self._send(200, {"msg": r.stop(jid)})
+                if act == "retry":
+                    return self._send(200, {"msg": r.retry(jid, b.get("from"))})
+                if act == "options":
+                    j = s.jobs[jid]
+                    j["options"].update({k: v for k, v in b.items() if k in jobs.DEFAULT_OPTIONS})
+                    s.save(j)
+                    return self._send(200, {"msg": "saved"})
+                if act == "remove":
+                    if r.active and r.active[0] == jid:
+                        return self._send(400, {"error": "stop it first"})
+                    s.remove(jid)
+                    return self._send(200, {"msg": "removed"})
+                if act in ("up", "down"):
+                    s.move(jid, -1 if act == "up" else 1)
+                    return self._send(200, {"msg": "moved"})
+                if act == "open":
+                    os.startfile(s.dir(jid))
+                    return self._send(200, {"msg": "opened"})
+            if p == "/api/queue":
+                s.queue_running = bool(b.get("running"))
+                s.save()
+                r.wake.set()
+                return self._send(200, {"running": s.queue_running})
+            if p == "/api/config":
+                config.save_local(b)
+                c = config.load()
+                return self._send(200, {"values": c, "checks": config.check(c)})
+            if p == "/api/wow/launch":
+                jobs.launch_wowexport(config.load())
+                return self._send(200, {"msg": "starting wow.export"})
+            if p == "/api/wow/open":
+                c = config.load()
+                return self._send(200, {"msg": cdp.script(int(c.get("cdp_port")), "open_source", {"source": c.get("wow_source") or "cdn"}, timeout=120)})
+            if p == "/api/open":
+                path = b.get("path", "")
+                if os.path.exists(path):
+                    if os.path.isfile(path):
+                        subprocess.Popen(["explorer", "/select,", path])
+                    else:
+                        os.startfile(path)
+                return self._send(200, {"msg": "ok"})
+            return self._send(404, {"error": "unknown " + p})
+        except Exception as e:
+            return self._send(500, {"error": "%s: %s" % (type(e).__name__, e)})
+
+
+def main():
+    global APP
+    APP = App()
+    c = config.load()
+    port = int(c.get("port") or 8765)
+    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    url = "http://127.0.0.1:%d/" % port
+    print("NicJK MapForge: %s  (close this window to quit)" % url, flush=True)
+    if "--no-window" not in sys.argv:
+        edge = [p for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe") if os.path.isfile(p)]
+        if edge:
+            prof = os.path.join(jobs.WORK, "edge_profile")
+            subprocess.Popen([edge[0], "--app=" + url, "--user-data-dir=" + prof, "--window-size=1500,960", "--no-first-run"])
+        else:
+            import webbrowser
+            webbrowser.open(url)
+    srv.serve_forever()

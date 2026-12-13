@@ -1,0 +1,13 @@
+{
+ "_comment": "Defaults. Put this machine's paths in config.local.json (the Settings panel writes it).",
+ "cdp_port": 9446,
+ "wow_source": "cdn",
+ "ja_map_tools": "vendor/ja_map",
+ "ja_home": "work/ja_home",
+ "mod": "nicjk",
+ "renderer": "rd-vulkant",
+ "lock_tag": "mapforge",
+ "game_timeout": 300,
+ "pk3_dir": "work/pk3",
+ "port": 8765
+}

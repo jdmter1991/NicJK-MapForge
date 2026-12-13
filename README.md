@@ -1,0 +1,126 @@
+# NicJK MapForge
+
+One tool with a user interface for the whole **game map → NicJK Jedi Academy map** pipeline:
+export a World of Warcraft map with our wow.export fork, build the cooked world (tworld) and the collision BSP,
+place the player starts, bake the lighting (sun shadow, vertex AO, DevoGI global illumination), test the map in
+the game with screenshots and package it as a pk3. Several maps run as a batch queue; every step shows its
+progress and log, failed jobs continue from the step that failed, and a running job can be paused (its processes
+are suspended, for example while recording) and resumed.
+
+It also relights compiled **BSP maps** with DevoGI (DevoQ3Map2's `-devogi` lightmap bake), tests and packages them.
+
+![Queue with a finished map, its export summary, player starts and game-test contact sheet](docs/screenshots/queue_done.png)
+
+## What it does
+
+| Step | What runs | Output |
+|---|---|---|
+| **wow.export + WoW data** | starts the wow.export build set in Settings (if it is not running) and loads the WoW data (Blizzard CDN or a local install) | |
+| **Export** | wow.export's Maps tab → *Jedi Academy (tworld)* export of the chosen tiles: terrain with baked textures, buildings, doodads, liquids, collision meshes; then `JATWorldBuilder` writes the world file and, through the BSP tools, the collision BSP and player starts. The playable area comes from WoW's own world map (`UiMapAssignment`). | `maps/<name>.tworld`, `.bsp`, `shaders/<name>.shader`, `textures/wow/<map>/…`, `scripts/<name>.arena` |
+| **Collision BSP + player starts** | checks the BSP and its starts; if the export did not write them (or *rebuild* is ticked) runs `write_collision_bsp_wow.py` and `fix_spawns.py --box <playable area>` itself. Draws a picture of the starts. | `maps/<name>.bsp` with `info_player_*` |
+| **Lighting** | `wow_bake.py` (DevoGI tools folder): sun shadow map, vertex AO and DevoGI vertex GI from WoW's own sun / ambient light and the map's textures; the files are installed next to the world file | `maps/<name>_shadow.dds`, `.tshadow`, `.tao`, `.tgi`, `.tgix`, `_gi.dds` |
+| **DevoGI lightmap bake** (BSP maps) | `mapcompiler -game ja -devogi [-fast\|-extreme] [-live] maps/<name>.bsp` (DevoQ3Map2) | `maps/<name>_LO_GI.DAT` / `_HI_GI.DAT` |
+| **Game test** | waits for `bench.lock` and for any running NicJK game, adds its own lock line, runs the NicJK build on the map (`devmap`) with your console script, collects the screenshots and the console log, makes a contact sheet, removes only its own lock line | `work/jobs/<id>/shots/`, `contact_sheet.jpg`, `qconsole.log` |
+| **Package** | zips the map's files (world, BSP, lighting, shaders, textures, arena, a level shot from the first screenshot) | `work/pk3/zz_<name>.pk3` |
+
+## Requirements
+
+- Windows 10/11, Python 3.10+ with **numpy** and **Pillow** (the BSP writer, player starts and lighting bake need them;
+  the tool's own server uses only the standard library).
+- Our **wow.export fork** with the Jedi Academy exporter (`src/js/3D/exporters/JATWorldBuilder.js`), as an NW.js
+  build folder whose `package.json` has `--remote-debugging-port=<port> --remote-allow-origins=*` in its
+  `chromium-args`. Use its own copy (its own `name`, so its own settings and cache) rather than the one you work in:
+  MapForge changes its export settings and shows the map it exports.
+- For lighting: the DevoGI tools folder with `wow_bake.py` and its `bin/` executables (built with its `build.bat`).
+- For BSP maps: DevoQ3Map2's `mapcompiler.exe` (`tools\build_devoq3map2.bat <DevoQ3Map2 source>` builds it with
+  CMake and Visual Studio 2022).
+- For the game test: Jedi Academy's `GameData` (with `base/`) and a NicJK build folder (`nicjk.x86_64.exe`, its
+  renderers and `nicjk/` game DLLs). MapForge copies those into its own test home (`work/ja_home`), so it never
+  writes into your game install.
+
+## Start
+
+```
+MapForge.bat
+```
+
+It starts the local server (http://127.0.0.1:8765, this machine only) and opens it in an Edge app window (or the
+default browser). Close the console window to quit; queued jobs, logs and results are kept in `work/` and a job that
+was running continues from its last step after a restart (*Retry*).
+
+First open **Settings** and fill in the paths; each one is checked (ok / missing):
+
+![Settings](docs/screenshots/settings.png)
+
+The values go to `config.local.json` (not committed). `config.json` has the defaults.
+
+## Use
+
+1. **Start wow.export** (header button) if it is not running, then **Load WoW data**. The header pill turns green
+   with the WoW build.
+2. **WoW map** tab: *Load list*, search, click a map. The JA map name (`wow_<map>`), title and texture quality can be
+   changed. *Pick tiles* shows the map's 64 × 64 tile grid: click or drag to select tiles; no selection exports
+   every tile with terrain.
+
+   ![Map and tile picker](docs/screenshots/new_map.png)
+
+3. **Steps and options**: lighting (DevoGI GI + sun shadow + AO, shadow + AO, shadow only, none), GI rays, shadow map
+   size, *rebuild from the last export* (re-runs the tworld/BSP build from wow.export's staging files without
+   exporting tiles again), game test on/off and its console commands, pk3 on/off.
+4. **Add to queue**. Jobs run one at a time, top to bottom. **Batch list** adds many maps at once, one per line:
+
+   ```
+   id|folder|name|title|quality|tiles
+   3070|3070|wow_seatofpantheon|Seat of the Pantheon|2048|
+   0|Azeroth|wow_stormwind|Stormwind|2048|1967,1968,1969,1970,2031,2032,2033,2034
+   ```
+
+   (tiles: indices `y * 64 + x`, empty = every tile). This is the format of the earlier `ja_map_batch.sh` lists.
+5. Each job shows its steps with status, time and progress; click it for the step logs and results (export summary,
+   player-start map, lighting files, contact sheet, console warnings, pk3).
+
+### Controls
+
+- **Pause / Resume** (running job): suspends the step's processes (the bake, the game, or wow.export's own processes
+  during an export) and thaws them again: the work continues where it was. **Hold** keeps a queued job from starting.
+- **Queue: running / held** (header): hold stops the queue from starting the next job.
+- **Stop**: ends the step's processes. An export already inside wow.export cannot be cancelled from outside: restart
+  wow.export to stop it.
+- **Retry** (failed, stopped, interrupted): continues from the step that did not finish. In the job details,
+  **Run from this step** re-runs from any step (for example the lighting after a new bake tool, or only the test).
+- **↑ ↓ ×**: reorder or remove a job (its logs; the map files stay).
+
+### Shared machines
+
+The game test follows the `bench.lock` convention: it waits while the lock file has lines from anyone else or while
+any `nicjk*` game process runs, adds one line with its tag (`mapforge: game test <map> <time>`) for the run and
+removes only that line afterwards (the file is never deleted).
+
+## Layout
+
+```
+MapForge.bat              start
+mapforge/                 server (standard library only)
+  server.py               HTTP API + UI files
+  jobs.py                 queue, persistence, the pipeline steps
+  cdp.py                  DevTools client for wow.export
+  procs.py                process trees, suspend / resume (Windows)
+  config.py               settings
+ui/                       the interface (HTML / CSS / JS, no build step)
+wowexport_scripts/        JavaScript run inside wow.export: status, data source, map and tile lists, export
+vendor/ja_map/            collision BSP writer + player starts (snapshot, GPL-2.0)
+tools/                    build_devoq3map2.bat, ui_screenshots.py (the README pictures)
+work/                     jobs, logs, staging export, test home, pk3s (not committed)
+```
+
+### API
+
+The interface uses a small JSON API that scripts can use too: `GET /api/state`, `POST /api/jobs`
+(`{kind: "wow", map: {id, dir, name, title, quality, tiles}, options}`, `{kind: "list", text}` or
+`{kind: "bsp", map: {bsp, name}}`), `POST /api/jobs/<id>/{pause,resume,stop,retry,remove,up,down}`,
+`GET /api/log?job=&step=&offset=`, `POST /api/queue {running}`, `GET /api/wow/maps`, `GET /api/wow/tiles?dir=`.
+
+## Licence
+
+GPL-2.0 (`LICENSE`). See `CREDITS.md`: wow.export (MIT) is driven from outside and not included; the BSP tools are
+from NicJK; DevoGI and DevoQ3Map2 are by **Devoted** (DevoJK).

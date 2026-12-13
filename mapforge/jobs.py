@@ -1,0 +1,865 @@
+"""The job queue and the pipeline steps.
+
+A job is one map. Its steps run in order; each step's state, log and results are kept in work/jobs/<id>/, so a job
+that failed (or was interrupted by closing the tool) continues from the step that did not finish. Jobs run one at a
+time, in queue order: wow.export and the test game are single instances.
+
+WoW map:  source -> export -> collision -> lighting -> test -> package
+BSP map:  bsplight -> test -> package
+"""
+import datetime
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import traceback
+import uuid
+import zipfile
+
+from . import cdp, config, procs
+
+ROOT = config.ROOT
+WORK = os.path.join(ROOT, "work")
+JOBS = os.path.join(WORK, "jobs")
+
+STEPS = {"wow": ["source", "export", "collision", "lighting", "test", "package"],
+         "bsp": ["bsplight", "test", "package"]}
+LABELS = {"source": "wow.export + WoW data", "export": "Export (tiles -> tworld)", "collision": "Collision BSP + player starts",
+          "lighting": "Lighting bake", "bsplight": "DevoGI lightmap bake", "test": "Game test", "package": "Package pk3"}
+
+DEFAULT_TEST = ("togglemenu; team free; wait 300; cg_thirdperson 1; cg_thirdpersonangle 0; wait 120; screenshot; wait 100; "
+                "cg_thirdpersonangle 180; wait 60; screenshot; wait 100; cg_thirdperson 0; noclip; wait 30; +moveup; wait 120; "
+                "-moveup; +lookdown; wait 25; -lookdown; wait 60; screenshot; wait 100; +left; wait 90; -left; wait 60; screenshot; wait 100")
+
+DEFAULT_OPTIONS = {"lighting": "devogi", "rays": 128, "shadow_size": 8192, "rebuild": False, "rebuild_collision": False,
+                   "test": True, "test_cmds": DEFAULT_TEST, "package": True, "bsp_preset": "normal", "bsp_live": False}
+
+
+class StepError(Exception):
+    pass
+
+
+class Stopped(Exception):
+    pass
+
+
+def now():
+    return time.time()
+
+
+def stamp():
+    return datetime.datetime.now().strftime("%H:%M:%S")
+
+
+def slug(s):
+    return re.sub(r"[^a-z0-9_]+", "", s.lower().replace(" ", "_").replace("-", "_"))
+
+
+class Store:
+    """Jobs in memory, mirrored to work/jobs/<id>/job.json and the order to work/queue.json."""
+
+    def __init__(self):
+        os.makedirs(JOBS, exist_ok=True)
+        self.lock = threading.RLock()
+        self.jobs = {}
+        self.order = []
+        self.queue_running = True
+        q = self._read(os.path.join(WORK, "queue.json")) or {}
+        self.queue_running = q.get("running", True)
+        for jid in q.get("order", []):
+            j = self._read(os.path.join(JOBS, jid, "job.json"))
+            if not j:
+                continue
+            if j["state"] in ("running", "paused"):
+                j["state"] = "interrupted"
+                for s in j["steps"].values():
+                    if s["status"] in ("running", "paused"):
+                        s["status"] = "interrupted"
+                        s["msg"] = "the tool was closed while this ran; Retry continues here"
+            self.jobs[jid] = j
+            self.order.append(jid)
+
+    @staticmethod
+    def _read(p):
+        try:
+            with open(p, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    def dir(self, jid):
+        return os.path.join(JOBS, jid)
+
+    def save(self, j=None):
+        with self.lock:
+            if j is not None:
+                os.makedirs(self.dir(j["id"]), exist_ok=True)
+                tmp = os.path.join(self.dir(j["id"]), "job.json.tmp")
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(j, f, indent=1)
+                os.replace(tmp, os.path.join(self.dir(j["id"]), "job.json"))
+            with open(os.path.join(WORK, "queue.json"), "w", encoding="utf-8") as f:
+                json.dump({"order": self.order, "running": self.queue_running}, f, indent=1)
+
+    def add(self, kind, map_info, options):
+        jid = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+        opts = dict(DEFAULT_OPTIONS)
+        opts.update({k: v for k, v in (options or {}).items() if k in DEFAULT_OPTIONS})
+        j = {"id": jid, "kind": kind, "created": now(), "map": map_info, "options": opts, "state": "queued",
+             "steps": {k: {"status": "pending", "msg": "", "progress": None, "started": None, "ended": None} for k in STEPS[kind]},
+             "result": {}}
+        with self.lock:
+            self.jobs[jid] = j
+            self.order.append(jid)
+            self.save(j)
+        return j
+
+    def remove(self, jid):
+        with self.lock:
+            self.jobs.pop(jid, None)
+            if jid in self.order:
+                self.order.remove(jid)
+            self.save()
+        shutil.rmtree(self.dir(jid), ignore_errors=True)
+
+    def move(self, jid, d):
+        with self.lock:
+            i = self.order.index(jid)
+            k = max(0, min(len(self.order) - 1, i + d))
+            self.order.insert(k, self.order.pop(i))
+            self.save()
+
+    def log(self, jid, step, text):
+        line = "[%s] %s\n" % (stamp(), text.rstrip("\n"))
+        with open(os.path.join(self.dir(jid), step + ".log"), "a", encoding="utf-8", errors="replace") as f:
+            f.write(line)
+
+
+class Ctx:
+    """What a step works with: its job, the settings, logging, progress, processes and pause / stop."""
+
+    def __init__(self, runner, job, step):
+        self.r, self.job, self.step = runner, job, step
+        self.cfg = config.load()
+        self.dir = runner.store.dir(job["id"])
+        self.proc = None
+        self.extra_pids = []  # processes to suspend on pause besides self.proc's tree (wow.export)
+
+    # --- reporting
+    def log(self, text):
+        for line in str(text).splitlines() or [""]:
+            self.r.store.log(self.job["id"], self.step, line)
+
+    def progress(self, frac=None, msg=None):
+        s = self.job["steps"][self.step]
+        if frac is not None:
+            s["progress"] = max(0.0, min(1.0, float(frac)))
+        if msg is not None:
+            s["msg"] = msg
+        self.r.dirty(self.job)
+
+    # --- settings
+    def p(self, key):
+        return config.path(self.cfg, key)
+
+    @property
+    def name(self):
+        return self.job["map"]["name"]
+
+    @property
+    def game(self):
+        return os.path.join(self.p("ja_home"), self.cfg.get("mod") or "nicjk")
+
+    # --- pause / stop
+    def check(self):
+        while self.r.pause_flag(self.job["id"]):
+            time.sleep(0.5)
+        if self.r.stop_flag(self.job["id"]):
+            raise Stopped()
+
+    def sleep(self, secs):
+        end = now() + secs
+        while now() < end:
+            self.check()
+            time.sleep(min(0.5, max(0.0, end - now())))
+
+    # --- processes
+    def run(self, args, cwd=None, env=None, timeout=None, progress_re=True, ok_codes=(0,)):
+        """Run a program; its output goes to the step's log line by line. Raises StepError on a bad exit code."""
+        self.check()
+        self.log("$ " + subprocess.list2cmdline([str(a) for a in args]))
+        e = dict(os.environ)
+        e["PYTHONUNBUFFERED"] = "1"
+        e.update(env or {})
+        self.proc = subprocess.Popen([str(a) for a in args], cwd=cwd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        t0 = now()
+        tail = []
+        killer = None
+        if timeout:
+            def _kill(p=self.proc):
+                procs.kill_tree(p.pid)
+            killer = threading.Timer(timeout, _kill)
+            killer.start()
+        try:
+            for raw in iter(self.proc.stdout.readline, b""):
+                line = raw.decode("utf-8", errors="replace").rstrip()
+                if not line:
+                    continue
+                self.log(line)
+                tail = (tail + [line])[-30:]
+                if progress_re:
+                    m = re.findall(r"(\d+)\s*/\s*(\d+)", line)
+                    if m and int(m[-1][1]) > 0 and int(m[-1][0]) <= int(m[-1][1]):
+                        self.progress(int(m[-1][0]) / int(m[-1][1]), line[:160])
+                    else:
+                        self.progress(None, line[:160])
+            code = self.proc.wait()
+        finally:
+            if killer:
+                killer.cancel()
+            pid = self.proc.pid
+            self.proc = None
+        if self.r.stop_flag(self.job["id"]):
+            raise Stopped()
+        self.log("exit code %s after %.0f s" % (code, now() - t0))
+        if ok_codes is not None and code not in ok_codes:
+            prog = args[2] if len(args) > 2 and args[1] == "-u" else args[0]
+            raise StepError("%s failed (exit code %s): %s" % (os.path.basename(str(prog)), code, tail[-1] if tail else "no output"))
+        return code
+
+    def py(self, script, *args, **kw):
+        py = self.p("python") or "python"
+        return self.run([py, "-u", script] + list(args), **kw)
+
+
+class Runner:
+    def __init__(self, store):
+        self.store = store
+        self.active = None  # (job id, Ctx)
+        self._pause = set()
+        self._stop = set()
+        self._suspended = {}  # job id -> pids
+        self._last_save = 0
+        self.wake = threading.Event()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    # --- control
+    def pause_flag(self, jid):
+        return jid in self._pause
+
+    def stop_flag(self, jid):
+        return jid in self._stop
+
+    def dirty(self, job):
+        if now() - self._last_save > 1.0:
+            self._last_save = now()
+            self.store.save(job)
+
+    def pause(self, jid):
+        j = self.store.jobs.get(jid)
+        if not j:
+            return "no such job"
+        if j["state"] == "queued":
+            j["state"] = "held"
+            self.store.save(j)
+            return "held in the queue"
+        if not self.active or self.active[0] != jid:
+            return "not running"
+        ctx = self.active[1]
+        self._pause.add(jid)
+        pids = []
+        if ctx.proc:
+            pids += procs.tree(ctx.proc.pid)
+        pids += ctx.extra_pids
+        n = procs.suspend(pids)
+        self._suspended[jid] = pids
+        j["state"] = "paused"
+        j["steps"][ctx.step]["status"] = "paused"
+        self.store.save(j)
+        ctx.log("paused (%d processes suspended)" % n)
+        return "paused, %d processes suspended" % n
+
+    def resume(self, jid):
+        j = self.store.jobs.get(jid)
+        if not j:
+            return "no such job"
+        if j["state"] == "held":
+            j["state"] = "queued"
+            self.store.save(j)
+            self.wake.set()
+            return "back in the queue"
+        n = procs.resume(self._suspended.pop(jid, []))
+        self._pause.discard(jid)
+        if self.active and self.active[0] == jid:
+            j["state"] = "running"
+            j["steps"][self.active[1].step]["status"] = "running"
+            self.active[1].log("resumed (%d processes)" % n)
+        self.store.save(j)
+        return "resumed"
+
+    def stop(self, jid):
+        j = self.store.jobs.get(jid)
+        if not j:
+            return "no such job"
+        if not self.active or self.active[0] != jid:
+            if j["state"] in ("queued", "held"):
+                j["state"] = "stopped"
+                self.store.save(j)
+            return "stopped"
+        ctx = self.active[1]
+        self._stop.add(jid)
+        if jid in self._suspended:
+            procs.resume(self._suspended.pop(jid))
+        self._pause.discard(jid)
+        if ctx.proc:
+            procs.kill_tree(ctx.proc.pid)
+        return "stopping"
+
+    def retry(self, jid, from_step=None):
+        """Queue a stopped / failed / interrupted / finished job again; done steps are kept unless from_step is given."""
+        j = self.store.jobs.get(jid)
+        if not j or (self.active and self.active[0] == jid):
+            return "running" if j else "no such job"
+        reset = False
+        for k in STEPS[j["kind"]]:
+            s = j["steps"][k]
+            if k == from_step:
+                reset = True
+            if reset or s["status"] not in ("done", "skipped"):
+                s.update(status="pending", msg="", progress=None)
+        j["state"] = "queued"
+        self.store.save(j)
+        self.wake.set()
+        return "queued"
+
+    # --- the loop
+    def _next(self):
+        if not self.store.queue_running:
+            return None
+        for jid in list(self.store.order):
+            j = self.store.jobs.get(jid)
+            if j and j["state"] == "queued":
+                return j
+        return None
+
+    def _loop(self):
+        while True:
+            j = self._next()
+            if not j:
+                self.wake.wait(2.0)
+                self.wake.clear()
+                continue
+            self._run_job(j)
+
+    def _run_job(self, j):
+        jid = j["id"]
+        self._stop.discard(jid)
+        j["state"] = "running"
+        self.store.save(j)
+        for step in STEPS[j["kind"]]:
+            s = j["steps"][step]
+            if s["status"] in ("done", "skipped"):
+                continue
+            ctx = Ctx(self, j, step)
+            self.active = (jid, ctx)
+            s.update(status="running", started=now(), ended=None, progress=None, msg="")
+            self.store.save(j)
+            ctx.log("=== %s: %s" % (LABELS[step], j["map"].get("title") or j["map"]["name"]))
+            try:
+                r = STEP_FUNCS[step](ctx)
+                s["status"] = "skipped" if r == "skipped" else "done"
+                if s["status"] == "done":
+                    s["progress"] = 1.0
+                ctx.log("=== %s %s" % (LABELS[step], s["status"]))
+            except Stopped:
+                s["status"] = "stopped"
+                s["msg"] = "stopped"
+                j["state"] = "stopped"
+                ctx.log("=== stopped")
+            except StepError as e:
+                s["status"] = "failed"
+                s["msg"] = str(e)[:500]
+                j["state"] = "failed"
+                ctx.log("=== FAILED: %s" % e)
+            except Exception as e:  # a bug or an unexpected state: keep the trace in the log
+                s["status"] = "failed"
+                s["msg"] = "%s: %s" % (type(e).__name__, e)
+                j["state"] = "failed"
+                ctx.log("=== FAILED (unexpected):\n" + traceback.format_exc())
+            s["ended"] = now()
+            self.active = None
+            self.store.save(j)
+            if j["state"] in ("failed", "stopped"):
+                break
+        else:
+            j["state"] = "done"
+        self._stop.discard(jid)
+        self._pause.discard(jid)
+        self.store.save(j)
+
+
+# ---------------------------------------------------------------------------------------------------------- steps
+
+def _cdp_port(ctx):
+    return int(ctx.cfg.get("cdp_port") or 9446)
+
+
+def _wow_pids(ctx):
+    rt = ctx.p("wowexport_runtime")
+    return procs.by_image(os.path.join(rt, "nw.exe")) if rt else []
+
+
+def wow_status(cfg):
+    port = int(cfg.get("cdp_port") or 9446)
+    try:
+        return cdp.script(port, "status", timeout=5)
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def launch_wowexport(cfg):
+    rt = config.path(cfg, "wowexport_runtime")
+    if not rt or not os.path.isfile(os.path.join(rt, "nw.exe")):
+        raise StepError("the wow.export runtime folder is not set (Settings)")
+    subprocess.Popen([os.path.join(rt, "nw.exe"), "."], cwd=rt, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+
+
+def step_source(ctx):
+    port = _cdp_port(ctx)
+    try:
+        cdp.page(port)
+        ctx.log("wow.export answers on port %d" % port)
+    except Exception:
+        ctx.log("wow.export is not running on port %d: starting %s" % (port, ctx.p("wowexport_runtime")))
+        launch_wowexport(ctx.cfg)
+        for i in range(120):
+            ctx.sleep(1)
+            try:
+                cdp.page(port)
+                break
+            except Exception:
+                ctx.progress(None, "waiting for wow.export to start (%d s)" % i)
+        else:
+            raise StepError("wow.export did not open its DevTools port %d within 2 minutes" % port)
+        ctx.sleep(3)
+    st = cdp.script(port, "status", timeout=10)
+    if not st.get("casc"):
+        src = ctx.cfg.get("wow_source") or "cdn"
+        ctx.log("loading the WoW data (%s): %s" % (src, cdp.script(port, "open_source", {"source": src}, timeout=120)))
+    t0 = now()
+    while True:
+        ctx.sleep(2)
+        try:
+            st = cdp.script(port, "status", timeout=10)
+        except Exception as e:
+            ctx.progress(None, "waiting for wow.export (%s)" % e)
+            continue
+        if st.get("casc") and not st.get("loading") and not st.get("busy"):
+            break
+        ctx.progress(None, "%s %s" % (st.get("loading") or "loading", st.get("loadingProgress") or ""))
+        if now() - t0 > 3600:
+            raise StepError("the WoW data did not finish loading within an hour")
+    ctx.job["result"]["source"] = {"build": st.get("build"), "exportDirectory": st.get("exportDirectory")}
+    ctx.log("WoW data loaded (build %s)" % st.get("build"))
+
+
+def step_export(ctx):
+    port = _cdp_port(ctx)
+    m = ctx.job["map"]
+    o = ctx.job["options"]
+    os.makedirs(os.path.join(ctx.game, "maps"), exist_ok=True)
+    tools = ctx.p("ja_map_tools")
+    args = {"job": ctx.job["id"], "id": int(m["id"]), "dir": m["dir"], "name": m["name"], "title": m.get("title") or m["name"],
+            "quality": int(m.get("quality") or 1024), "tiles": m.get("tiles") or None, "game": ctx.game, "tools": tools,
+            "python": ctx.p("python") or "python", "staging": ctx.p("staging_dir") or None,
+            "buildOnly": bool(o.get("rebuild") and ctx.job["result"].get("export", {}).get("staging"))}
+    ctx.extra_pids = _wow_pids(ctx)
+    poll = cdp.script(port, "export_poll", timeout=10)
+    mf = (poll or {}).get("mf") or {}
+    if mf.get("state") == "running" and mf.get("job") == ctx.job["id"]:
+        ctx.log("this job's export is still running in wow.export: following it")
+    else:
+        r = cdp.script(port, "export_start", args, timeout=30)
+        if r.get("error"):
+            raise StepError(r["error"])
+        ctx.log("export started (%s); staging folder %s" % ("rebuild from the staging export" if args["buildOnly"] else
+                                                          "%s tiles" % (len(args["tiles"]) if args["tiles"] else "all"), r.get("staging")))
+    t0 = now()
+    last = None
+    fails = 0
+    while True:
+        ctx.sleep(2)
+        try:
+            poll = cdp.script(port, "export_poll", timeout=15)
+            fails = 0
+        except Exception as e:
+            fails += 1
+            if fails > 150:
+                raise StepError("lost wow.export for 5 minutes (%s)" % e)
+            continue
+        mf = poll.get("mf") or {}
+        if mf.get("job") != ctx.job["id"]:
+            raise StepError("wow.export lost this job's export (was it restarted?)")
+        msg = (poll.get("toast") or {}).get("message") or poll.get("loading") or ""
+        if msg != last:
+            last = msg
+            ctx.log("wow.export: " + msg)
+            frac = None
+            mm = re.search(r"(\d[\d,]*)\s*/\s*(\d[\d,]*)", msg)
+            if mm:
+                a, b = int(mm.group(1).replace(",", "")), int(mm.group(2).replace(",", ""))
+                frac = a / b if b else None
+            ctx.progress(frac, msg[:160])
+        if mf.get("state") != "running":
+            break
+    ctx.job["result"].setdefault("export", {})["staging"] = mf.get("staging")
+    if mf.get("state") == "failed":
+        raise StepError("export failed: " + (mf.get("error") or "?").splitlines()[0])
+    res = mf.get("result") or {}
+    ctx.job["result"]["export"].update(res)
+    ctx.job["result"]["export"]["seconds"] = round(now() - t0)
+    ctx.log("map %s: %s meshes, %s placements, %s materials, %s collision triangles, %s player starts" % (
+        res.get("map"), res.get("meshes"), res.get("instances"), res.get("materials"), (res.get("collision") or {}).get("triangles"), res.get("spawns")))
+    for i in res.get("issues") or []:
+        ctx.log("  issue: " + i)
+    tw = os.path.join(ctx.game, "maps", ctx.name + ".tworld")
+    if not os.path.isfile(tw):
+        raise StepError("the export finished but %s is missing" % tw)
+    ctx.progress(1.0, "%s placements, %s starts" % (res.get("instances"), res.get("spawns")))
+
+
+def _play_box(ctx):
+    rep = Store._read(os.path.join(ctx.game, "maps", ctx.name + "_tworld_report.json")) or {}
+    return rep.get("playBox") or ctx.job["result"].get("export", {}).get("playBox")
+
+
+def step_collision(ctx):
+    tools = ctx.p("ja_map_tools")
+    tw = os.path.join(ctx.game, "maps", ctx.name + ".tworld")
+    bsp = os.path.join(ctx.game, "maps", ctx.name + ".bsp")
+    exp = ctx.job["result"].get("export", {})
+    box = _play_box(ctx)
+    box_args = ["--box"] + [str(round(v)) for v in box] if box else []
+    if exp.get("bsp") and os.path.isfile(bsp) and not ctx.job["options"].get("rebuild_collision"):
+        ctx.log("the export already wrote the collision BSP and the player starts (%s)" % bsp)
+    else:
+        staging = exp.get("staging")
+        if not staging or not os.path.isfile(os.path.join(staging, "collision", "collision_tris.npy")):
+            raise StepError("no collision triangles from the export (%s); run the export again" % staging)
+        ctx.progress(0.1, "writing the collision BSP")
+        ctx.py(os.path.join(tools, "write_collision_bsp_wow.py"), staging, ctx.name, "--mapdir", os.path.join(staging, "maps"),
+               "--out", bsp, "--sky", "textures/wow/%s/sky" % re.sub(r"^wow_", "", ctx.name))
+        ctx.progress(0.6, "placing the player starts")
+        ctx.py(os.path.join(tools, "fix_spawns.py"), tw, bsp, *box_args)
+    # a picture of the starts for the interface (computed again without writing: fix_spawns --dry)
+    try:
+        ctx.py(os.path.join(tools, "fix_spawns.py"), tw, bsp, *box_args, "--dry", "--debug", os.path.join(ctx.dir, "spawns.png"))
+    except StepError as e:
+        ctx.log("(no start picture: %s)" % e)
+    ents = _entities(bsp)
+    starts = [e for e in ents if e.get("classname", "").startswith("info_player")]
+    ctx.job["result"]["collision"] = {"bsp": bsp, "bytes": os.path.getsize(bsp), "starts": len(starts), "playBox": box}
+    if not starts:
+        raise StepError("the BSP has no player starts")
+    ctx.progress(1.0, "%d player starts, BSP %.1f MB" % (len(starts), os.path.getsize(bsp) / 1e6))
+
+
+def _entities(bsp):
+    """The entity lump of a Jedi Academy BSP as a list of dicts."""
+    import struct
+    with open(bsp, "rb") as f:
+        head = f.read(8 + 8 * 18)
+        off, ln = struct.unpack_from("<ii", head, 8)
+        f.seek(off)
+        text = f.read(ln).decode("latin1", errors="replace")
+    out = []
+    for block in re.findall(r"\{([^{}]*)\}", text):
+        out.append(dict(re.findall(r'"([^"]*)"\s+"([^"]*)"', block)))
+    return out
+
+
+def step_lighting(ctx):
+    mode = ctx.job["options"].get("lighting", "devogi")
+    if mode == "none":
+        ctx.log("lighting: none (the renderer's default light)")
+        return "skipped"
+    tools = ctx.p("devogi_tools")
+    if not tools or not os.path.isfile(os.path.join(tools, "wow_bake.py")):
+        ctx.log("the lighting tools (wow_bake.py) are not set in Settings: skipped")
+        ctx.progress(None, "skipped: wow_bake.py not set")
+        return "skipped"
+    steps = {"shadow_ao": "shadow,ao", "devogi": "shadow,ao,devogi", "shadow": "shadow"}.get(mode, mode)
+    out = os.path.join(ctx.dir, "light")
+    o = ctx.job["options"]
+    ctx.py(os.path.join(tools, "wow_bake.py"), ctx.game, ctx.name, out, "--steps", steps, "--rays", str(int(o.get("rays") or 128)),
+           "--shadow-size", str(int(o.get("shadow_size") or 8192)), cwd=tools)
+    maps = os.path.join(ctx.game, "maps")
+    installed = []
+    for sub in steps.split(","):
+        for f in sorted(glob.glob(os.path.join(out, sub, "*"))):
+            if os.path.isfile(f):
+                shutil.copy2(f, os.path.join(maps, os.path.basename(f)))
+                installed.append("maps/" + os.path.basename(f))
+    if not installed:
+        raise StepError("the bake wrote no files into %s" % out)
+    ctx.log("installed next to the world file: " + ", ".join(installed))
+    tm = Store._read(os.path.join(out, "work", "timings.json"))
+    ctx.job["result"]["lighting"] = {"mode": mode, "files": installed, "timings": tm}
+
+
+def step_bsplight(ctx):
+    exe = ctx.p("devoq3map2")
+    if not exe or not os.path.isfile(exe):
+        raise StepError("DevoQ3Map2's mapcompiler.exe is not set in Settings (tools/build_devoq3map2.bat builds it)")
+    src = ctx.job["map"]["bsp"]
+    maps = os.path.join(ctx.game, "maps")
+    os.makedirs(maps, exist_ok=True)
+    bsp = os.path.join(maps, ctx.name + ".bsp")
+    if os.path.normcase(os.path.abspath(src)) != os.path.normcase(os.path.abspath(bsp)):
+        shutil.copy2(src, bsp)
+        ctx.log("copied %s -> %s" % (src, bsp))
+    o = ctx.job["options"]
+    args = [exe, "-game", "ja", "-fs_basepath", ctx.p("ja_basepath"), "-fs_game", ctx.cfg.get("mod") or "nicjk", "-devogi"]
+    if o.get("bsp_preset") == "fast":
+        args.append("-fast")
+    elif o.get("bsp_preset") == "extreme":
+        args.append("-extreme")
+    if o.get("bsp_live"):
+        args.append("-live")
+    args.append(bsp)
+    before = set(glob.glob(os.path.join(maps, ctx.name + "*")))
+    ctx.run(args, cwd=os.path.dirname(exe))
+    new = sorted(set(glob.glob(os.path.join(maps, ctx.name + "*_GI.DAT"))) | (set(glob.glob(os.path.join(maps, ctx.name + "*"))) - before))
+    ctx.job["result"]["bsplight"] = {"files": ["maps/" + os.path.basename(f) for f in new]}
+    if not any(f.upper().endswith("_GI.DAT") for f in new):
+        raise StepError("the bake wrote no <map>_LO_GI.DAT / _HI_GI.DAT")
+
+
+# --- game test
+
+def _lock_lines(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return [l.rstrip("\n") for l in f if l.strip()]
+    except OSError:
+        return []
+
+
+def _lock_remove(path, mine):
+    """Remove only this tool's own line (never the file)."""
+    for _ in range(20):
+        try:
+            lines = _lock_lines(path)
+            keep = [l for l in lines if l != mine]
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("".join(l + "\n" for l in keep))
+            return
+        except OSError:
+            time.sleep(0.5)
+
+
+def _sync_engine(ctx, home):
+    src = ctx.p("nicjk_build")
+    if not src or not os.path.isfile(os.path.join(src, "nicjk.x86_64.exe")):
+        raise StepError("the NicJK build folder is not set in Settings")
+    mod = ctx.cfg.get("mod") or "nicjk"
+    os.makedirs(os.path.join(home, mod), exist_ok=True)
+    files = [("nicjk.x86_64.exe", ""), ("SDL2.x86_64.dll", ""), ("OpenALSoft.x86_64.dll", "")]
+    files += [(os.path.basename(f), "") for f in glob.glob(os.path.join(src, "rd-*_x86_64.dll"))]
+    files += [(n, mod) for n in ("cgamex86_64.dll", "uix86_64.dll", "jampgamex86_64.dll")]
+    n = 0
+    for f, sub in files:
+        a, b = os.path.join(src, sub, f), os.path.join(home, sub, f)
+        if os.path.isfile(a) and (not os.path.isfile(b) or os.path.getmtime(a) > os.path.getmtime(b) + 1 or os.path.getsize(a) != os.path.getsize(b)):
+            shutil.copy2(a, b)
+            n += 1
+    if n:
+        ctx.log("copied %d engine files from %s into the test home" % (n, src))
+
+
+def step_test(ctx):
+    o = ctx.job["options"]
+    if not o.get("test"):
+        return "skipped"
+    home = ctx.p("ja_home")
+    mod = ctx.cfg.get("mod") or "nicjk"
+    _sync_engine(ctx, home)
+    lock = ctx.p("bench_lock")
+    tag = ctx.cfg.get("lock_tag") or "mapforge"
+    mine = None
+    t0 = now()
+    while True:
+        busy = procs.by_name_prefix("nicjk")
+        others = [l for l in _lock_lines(lock) if not l.startswith(tag + ":")] if lock else []
+        if not busy and not others:
+            if lock:
+                mine = "%s: game test %s %s" % (tag, ctx.name, stamp())
+                with open(lock, "a", encoding="utf-8") as f:
+                    f.write(mine + "\n")
+                time.sleep(1)
+                if [l for l in _lock_lines(lock) if not l.startswith(tag + ":")]:  # someone came in at the same moment
+                    _lock_remove(lock, mine)
+                    mine = None
+                    ctx.sleep(7)
+                    continue
+            break
+        why = ("a game is running: " + ", ".join(n for _, n in busy)) if busy else ("bench.lock: " + " | ".join(others))
+        ctx.progress(None, "waiting (%d s): %s" % (now() - t0, why[:140]))
+        ctx.sleep(10)
+    try:
+        shots = os.path.join(home, mod, "screenshots")
+        shutil.rmtree(shots, ignore_errors=True)
+        qlog = os.path.join(home, mod, "qconsole.log")
+        if os.path.exists(qlog):
+            os.remove(qlog)
+        cmds = (o.get("test_cmds") or DEFAULT_TEST).replace('"', "'").replace("\n", " ")
+        with open(os.path.join(home, mod, "mapforge_test.cfg"), "w", encoding="utf-8") as f:
+            f.write('set mfgo "wait 600; %s; wait 60; quit"\nvstr mfgo\n' % cmds)
+        args = [os.path.join(home, "nicjk.x86_64.exe"), "+set", "fs_basepath", ctx.p("ja_basepath"), "+set", "fs_homepath", home,
+                "+set", "fs_game", mod, "+set", "cl_renderer", ctx.cfg.get("renderer") or "rd-vulkant",
+                "+set", "r_mode", "-1", "+set", "r_fullscreen", "0", "+set", "r_customwidth", "1280", "+set", "r_customheight", "720",
+                "+set", "s_volume", "0", "+set", "s_musicvolume", "0", "+set", "sv_pure", "0", "+set", "sv_maxclients", "8",
+                "+set", "g_gametype", "0", "+set", "bot_minplayers", "0", "+set", "g_inactivity", "0", "+set", "net_port", "29191",
+                "+set", "logfile", "2", "+set", "com_maxfps", "60", "+set", "cg_thirdPersonAlpha", "1",
+                "+devmap", ctx.name, "+exec", "mapforge_test.cfg"]
+        ctx.progress(0.2, "game running")
+        ctx.run(args, cwd=home, timeout=int(ctx.cfg.get("game_timeout") or 300), progress_re=False, ok_codes=None)
+    finally:
+        if mine:
+            _lock_remove(lock, mine)
+    out = os.path.join(ctx.dir, "shots")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    got = []
+    for i, s in enumerate(sorted(glob.glob(os.path.join(home, mod, "screenshots", "*"))), 1):
+        d = os.path.join(out, "shot_%02d%s" % (i, os.path.splitext(s)[1].lower()))
+        shutil.copy2(s, d)
+        got.append(os.path.basename(d))
+    warn = []
+    if os.path.exists(qlog):
+        shutil.copy2(qlog, os.path.join(ctx.dir, "qconsole.log"))
+        with open(qlog, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                l = line.strip()
+                if re.search(r"error|couldn't|not found|warning", l, re.I) and not re.search(r"sound|music|\.wav|\.mp3", l, re.I):
+                    warn.append(l[:200])
+    for w in warn[:40]:
+        ctx.log("console: " + w)
+    sheet = _contact_sheet(ctx, [os.path.join(out, g) for g in got])
+    ctx.job["result"]["test"] = {"shots": got, "sheet": sheet, "warnings": warn[:40]}
+    if not got:
+        raise StepError("the game wrote no screenshots (did the map load? see qconsole.log in the job folder)")
+    if any(re.search(r"^(ERROR|Couldn't load|.*Drop)", w) and ctx.name in w for w in warn):
+        raise StepError("the game reported an error for the map: " + next(w for w in warn if ctx.name in w))
+    ctx.progress(1.0, "%d screenshots" % len(got))
+
+
+def _contact_sheet(ctx, files):
+    if not files:
+        return None
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        ctx.log("(Pillow is not installed for the tool's Python: no contact sheet)")
+        return None
+    ims = [Image.open(f).convert("RGB") for f in files]
+    w = 640
+    th = [im.resize((w, round(im.height * w / im.width))) for im in ims]
+    cols = 2 if len(th) > 1 else 1
+    rows = (len(th) + cols - 1) // cols
+    h = max(t.height for t in th)
+    sheet = Image.new("RGB", (cols * w + (cols + 1) * 8, rows * h + (rows + 1) * 8 + 28), (24, 24, 28))
+    d = ImageDraw.Draw(sheet)
+    d.text((10, 8), "%s  %s" % (ctx.job["map"].get("title") or ctx.name, datetime.datetime.now().strftime("%Y-%m-%d %H:%M")), fill=(230, 230, 230))
+    for i, t in enumerate(th):
+        sheet.paste(t, (8 + (i % cols) * (w + 8), 36 + (i // cols) * (h + 8)))
+    p = os.path.join(ctx.dir, "contact_sheet.jpg")
+    sheet.save(p, quality=88)
+    return "contact_sheet.jpg"
+
+
+# --- package
+
+def step_package(ctx):
+    if not ctx.job["options"].get("package", True):
+        return "skipped"
+    g = ctx.game
+    name = ctx.name
+    files = []
+
+    def add(rel):
+        if os.path.isfile(os.path.join(g, rel)) and rel not in files:
+            files.append(rel)
+
+    for f in sorted(glob.glob(os.path.join(g, "maps", name + ".*")) + glob.glob(os.path.join(g, "maps", name + "_*"))):
+        b = os.path.basename(f)
+        if b.endswith((".bak", ".tmp")) or b.endswith("_tworld_report.json") or ".ents." in b:
+            continue
+        add("maps/" + b)
+    add("scripts/%s.arena" % name)
+    if ctx.job["kind"] == "wow":
+        add("shaders/%s.shader" % name)
+        add("shaders/wowmap_sys.shader")
+        tex = os.path.join(g, "textures", "wow", re.sub(r"^wow_", "", name))
+        for dp, _, fs in os.walk(tex):
+            for f in fs:
+                add(os.path.relpath(os.path.join(dp, f), g).replace("\\", "/"))
+        for f in glob.glob(os.path.join(g, "textures", "wowmap_sys", "*")):
+            add(os.path.relpath(f, g).replace("\\", "/"))
+    # the level shot (map menu / loading screen): the first test screenshot
+    shots = (ctx.job["result"].get("test") or {}).get("shots") or []
+    if shots:
+        try:
+            from PIL import Image
+            os.makedirs(os.path.join(g, "levelshots"), exist_ok=True)
+            Image.open(os.path.join(ctx.dir, "shots", shots[0])).convert("RGB").resize((640, 480)).save(
+                os.path.join(g, "levelshots", name + ".jpg"), quality=90)
+        except Exception as e:
+            ctx.log("(no level shot: %s)" % e)
+    add("levelshots/%s.jpg" % name)
+    if not any(f.endswith(".bsp") for f in files):
+        raise StepError("maps/%s.bsp is missing in %s" % (name, g))
+    outdir = ctx.p("pk3_dir") or os.path.join(WORK, "pk3")
+    os.makedirs(outdir, exist_ok=True)
+    pk3 = os.path.join(outdir, "zz_%s.pk3" % name)
+    tmp = pk3 + ".tmp"
+    total = len(files)
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for i, rel in enumerate(files):
+            ctx.check()
+            z.write(os.path.join(g, rel), rel)
+            if i % 25 == 0:
+                ctx.progress(i / total, "packing %d / %d" % (i, total))
+    os.replace(tmp, pk3)
+    with open(os.path.join(ctx.dir, "pk3_files.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(files) + "\n")
+    size = os.path.getsize(pk3)
+    ctx.log("%s: %d files, %.1f MB" % (pk3, len(files), size / 1e6))
+    ctx.job["result"]["package"] = {"pk3": pk3, "files": len(files), "bytes": size}
+    ctx.progress(1.0, "%d files, %.1f MB" % (len(files), size / 1e6))
+
+
+STEP_FUNCS = {"source": step_source, "export": step_export, "collision": step_collision, "lighting": step_lighting,
+              "bsplight": step_bsplight, "test": step_test, "package": step_package}
+
+
+def parse_list(text):
+    """The batch list format (wow_work/shots/jamap_list.txt): id|dir|name|title|quality|tiles"""
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        p = (line.split("|") + [""] * 6)[:6]
+        if not p[0].strip().isdigit():
+            raise ValueError("not a map line: " + line)
+        tiles = [int(t) for t in p[5].split(",") if t.strip()] or None
+        out.append({"id": int(p[0]), "dir": p[1].strip(), "name": p[2].strip() or "wow_" + slug(p[1]), "title": p[3].strip() or p[1].strip(),
+                    "quality": int(p[4] or 1024), "tiles": tiles})
+    return out
