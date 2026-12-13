@@ -11,7 +11,7 @@ import time
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from mapforge import cdp, config  # noqa: E402
+from mapforge import cdp, config, procs  # noqa: E402
 
 OUT = os.path.join(config.ROOT, "docs", "screenshots")
 EDGE = next(p for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe") if os.path.isfile(p))
@@ -22,7 +22,7 @@ URL = "http://127.0.0.1:%d/" % int(config.load().get("port") or 8765)
 class Page:
     def __init__(self):
         t = json.loads(urllib.request.urlopen("http://127.0.0.1:%d/json" % PORT).read())
-        p = next(x for x in t if x["type"] == "page")
+        p = next(x for x in t if x["type"] == "page" and x["url"].startswith(URL))
         self.ws = cdp._WS(p["webSocketDebuggerUrl"], 60)
         self.n = 0
 
@@ -36,6 +36,16 @@ class Page:
 
     def js(self, expr):
         return self.send("Runtime.evaluate", expression=expr, awaitPromise=True, returnByValue=True)
+
+    def wait(self, expr, timeout=60):
+        """until the JS expression is true"""
+        end = time.time() + timeout
+        while time.time() < end:
+            v = self.js(expr).get("result", {}).get("value")
+            if v:
+                return v
+            time.sleep(0.5)
+        print("(timed out waiting for %s)" % expr)
 
     def shot(self, name):
         r = self.send("Page.captureScreenshot", format="png")
@@ -59,19 +69,22 @@ def main():
         time.sleep(3)
         pg = Page()
         pg.send("Emulation.setDeviceMetricsOverride", width=1500, height=1000, deviceScaleFactor=1, mobile=False)
-        time.sleep(2)
-        job = sys.argv[1] if len(sys.argv) > 1 else None
-        if job:
-            pg.js("document.querySelector('.job[data-id=\"%s\"]')?.click()" % job)
-        else:
-            pg.js("document.querySelector('.job')?.click()")
+        pg.send("Page.reload", ignoreCache=True)
         time.sleep(3)
+        job = sys.argv[1] if len(sys.argv) > 1 else None
+        pg.wait("!!document.querySelector('.job') && !/not running|\.\.\./.test(document.querySelector('#wowPill').textContent)")
+        sel = '.job[data-id="%s"]' % job if job else '.job'
+        pg.js("document.querySelector('%s')?.click()" % sel.replace("'", "\'"))
+        pg.wait("!document.querySelector('#detail').classList.contains('hidden') && [...document.querySelectorAll('#dResults img')].every(i => i.complete)")
+        time.sleep(1)
         pg.shot("queue_done.png")
         # the new-map form with a map picked and its tiles
         pg.js("""(async () => { document.querySelector('#mapsLoad').click(); for (let i = 0; i < 60 && !document.querySelector('#mapList .m'); i++) await new Promise(r => setTimeout(r, 500));
             const s = document.querySelector('#mapSearch'); s.value = 'pantheon'; s.oninput();
             document.querySelector('#mapList .m')?.click(); document.querySelector('#fName').value = 'wow_seatofpantheon';
-            document.querySelector('#tilesLoad').click(); await new Promise(r => setTimeout(r, 3000)); document.querySelector('#tilesAll').click(); })()""")
+            document.querySelector('#tilesLoad').click(); })()""")
+        pg.wait("!document.querySelector('#tilePicker').classList.contains('hidden')", 90)
+        pg.js("document.querySelector('#tilesAll').click(); document.querySelector('#tilePicker').scrollIntoView()")
         time.sleep(1)
         pg.shot("new_map.png")
         pg.js("document.querySelector('#settingsBtn').click()")
@@ -80,7 +93,14 @@ def main():
         pg.js(r"document.querySelectorAll('#setFields input').forEach(i => i.value = i.value.replace(/([A-Za-z]:[\\/]Users[\\/])[^\\/]+/i, '$1you'))")
         pg.shot("settings.png")
     finally:
-        edge.terminate()
+        try:  # close the whole headless browser (ending the launcher alone leaves it running on the port)
+            v = json.loads(urllib.request.urlopen("http://127.0.0.1:%d/json/version" % PORT, timeout=3).read())
+            ws = cdp._WS(v["webSocketDebuggerUrl"], 10)
+            ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
+            ws.close()
+        except Exception:
+            pass
+        procs.kill_tree(edge.pid)
 
 
 if __name__ == "__main__":

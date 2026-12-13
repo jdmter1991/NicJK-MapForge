@@ -18,9 +18,22 @@ class App:
     def __init__(self):
         self.store = jobs.Store()
         self.runner = jobs.Runner(self.store)
-        self.maps_cache = None
         self.wow = {}
+        self.cache_file = os.path.join(jobs.WORK, "wow_cache.json")
+        try:
+            with open(self.cache_file, encoding="utf-8") as f:
+                self.cache = json.load(f)
+        except (OSError, ValueError):
+            self.cache = {}
         threading.Thread(target=self._watch_wow, daemon=True).start()
+
+    def cache_get(self, key):
+        return self.cache.get(key)
+
+    def cache_put(self, key, value):
+        self.cache[key] = value
+        with open(self.cache_file, "w", encoding="utf-8") as f:
+            json.dump(self.cache, f)
 
     def _watch_wow(self):
         import time
@@ -108,14 +121,24 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(403, {"error": "no"})
                 return self._file(full)
             if p == "/api/wow/maps":
-                if APP.maps_cache is None or q.get("refresh"):
+                # from wow.export when it answers; else the last list it gave (work/wow_cache.json)
+                try:
                     r = cdp.script(int(config.load().get("cdp_port")), "list_maps", timeout=180)
-                    if isinstance(r, dict) and r.get("error"):
-                        return self._send(200, r)
-                    APP.maps_cache = r
-                return self._send(200, APP.maps_cache)
+                    if isinstance(r, list) and r:
+                        APP.cache_put("maps", r)
+                except Exception as e:
+                    r = {"error": str(e)}
+                if isinstance(r, dict) and APP.cache_get("maps"):
+                    return self._send(200, APP.cache_get("maps"))
+                return self._send(200, r)
             if p == "/api/wow/tiles":
-                return self._send(200, cdp.script(int(config.load().get("cdp_port")), "list_tiles", {"dir": q["dir"]}, timeout=60))
+                key = "tiles/" + q["dir"].lower()
+                try:
+                    r = cdp.script(int(config.load().get("cdp_port")), "list_tiles", {"dir": q["dir"]}, timeout=60)
+                    APP.cache_put(key, r)
+                except Exception as e:
+                    r = APP.cache_get(key) or {"error": str(e)}
+                return self._send(200, r)
             return self._send(404, {"error": "unknown " + p})
         except Exception as e:
             return self._send(500, {"error": "%s: %s" % (type(e).__name__, e)})

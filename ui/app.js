@@ -126,7 +126,7 @@ function jobButtons(j) {
 function drawQueue() {
 	const q = $('#queue');
 	if (!S.jobs.length) { q.innerHTML = '<div class="hint">No maps queued. Add one on the left.</div>'; return; }
-	q.innerHTML = S.jobs.map((j) => {
+	const html = S.jobs.map((j) => {
 		const steps = S.steps[j.kind].map((k) => {
 			const s = j.steps[k];
 			const w = s.status === 'running' || s.status === 'paused' ? (s.progress != null ? s.progress * 100 : 8) : 0;
@@ -141,6 +141,7 @@ function drawQueue() {
 			<div class="steps">${steps}</div>
 			${cur?.msg ? `<div class="msg${err ? ' err' : ''}">${esc(cur.msg)}</div>` : ''}</div>`;
 	}).join('');
+	if (q.dataset.h !== html) { q.innerHTML = html; q.dataset.h = html; }
 	const done = S.jobs.filter((j) => j.state === 'done').length, failed = S.jobs.filter((j) => ['failed', 'interrupted'].includes(j.state)).length;
 	$('#qsum').textContent = `${S.jobs.length} maps, ${done} done${failed ? ', ' + failed + ' failed' : ''}`;
 }
@@ -160,7 +161,7 @@ function resultCards(j) {
 		c.push(`<div class="card"><h3>Export</h3><table>
 			<tr><td>meshes</td><td>${e.meshes ?? '-'}</td></tr><tr><td>placements</td><td>${e.instances ?? '-'}</td></tr>
 			<tr><td>materials</td><td>${e.materials ?? '-'}</td></tr><tr><td>collision tris</td><td>${e.collision?.triangles ?? '-'}</td></tr>
-			<tr><td>player starts</td><td>${e.spawns ?? '-'}</td></tr><tr><td>playable area</td><td>${esc(e.playable ?? '-')}</td></tr>
+			<tr><td>playable area</td><td>${esc(e.playable ?? '-')}</td></tr>
 			<tr><td>time</td><td>${e.seconds ? fmtTime(e.seconds) : '-'}</td></tr></table>
 			${e.issues?.length ? `<details><summary>${e.issues.length} issues</summary><div class="muted">${e.issues.map(esc).join('<br>')}</div></details>` : ''}</div>`);
 	}
@@ -177,13 +178,15 @@ function drawDetail() {
 	$('#detail').classList.toggle('hidden', !j);
 	if (!j) return;
 	$('#dTitle').textContent = (j.map.title || j.map.name) + ' (' + j.map.name + ')';
-	$('#dActions').innerHTML = `<button class="small" data-act="open" data-id="${j.id}">Job folder</button>` +
+	const acts = `<button class="small" data-act="open" data-id="${j.id}">Job folder</button>` +
 		(['failed', 'stopped', 'interrupted', 'done'].includes(j.state) ? ` <select id="fromStep" class="small" style="width:auto">${S.steps[j.kind].map((k) => `<option value="${k}">${esc(S.labels[k])}</option>`).join('')}</select> <button class="small" id="rerunFrom">Run from this step</button>` : '');
+	if ($('#dActions').dataset.h !== acts) { $('#dActions').innerHTML = acts; $('#dActions').dataset.h = acts; }
 	const html = resultCards(j);
 	if ($('#dResults').dataset.h !== html) { $('#dResults').innerHTML = html; $('#dResults').dataset.h = html; }
 	const steps = S.steps[j.kind];
 	if (!selStep) selStep = steps.find((k) => ['running', 'paused', 'failed', 'interrupted', 'stopped'].includes(j.steps[k].status)) || steps.filter((k) => j.steps[k].status !== 'pending').pop() || steps[0];
-	$('#logTabs').innerHTML = steps.map((k) => `<button data-step="${k}" class="${k === selStep ? 'on' : ''}">${esc(S.labels[k])}</button>`).join('');
+	const tabs = steps.map((k) => `<button data-step="${k}" class="${k === selStep ? 'on' : ''}">${esc(S.labels[k])}</button>`).join('');
+	if ($('#logTabs').dataset.h !== tabs) { $('#logTabs').innerHTML = tabs; $('#logTabs').dataset.h = tabs; }
 }
 $('#logTabs').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; selStep = b.dataset.step; drawDetail(); pollLog(true); };
 $('#dActions').onclick = (e) => {

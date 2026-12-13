@@ -120,6 +120,21 @@ The interface uses a small JSON API that scripts can use too: `GET /api/state`, 
 `{kind: "bsp", map: {bsp, name}}`), `POST /api/jobs/<id>/{pause,resume,stop,retry,remove,up,down}`,
 `GET /api/log?job=&step=&offset=`, `POST /api/queue {running}`, `GET /api/wow/maps`, `GET /api/wow/tiles?dir=`.
 
+## Tested
+
+- **Seat of the Pantheon** (WoW map 3070, all 21 tiles, 2048 textures): export 12 min, collision BSP with 32 player
+  starts, DevoGI GI + sun shadow + AO bake 2 min, game test with 4 screenshots (the renderer loaded the AO, GI and
+  shadow files), 27 MB pk3. Pause / resume during the export, and *Retry* after closing the tool mid-step.
+- **mp/duel1** (stock BSP) relit with DevoQ3Map2 `-devogi -fast`: 73 min on a busy machine, `_LO_GI.DAT` in a pk3.
+
+## Known limits
+
+- The game test uses the renderer set in Settings. A BSP map's DevoGI bake only shows in game with a renderer that
+  has DevoGI (the DevoGI port of NicJK); it loads `maps/<map>_LO_GI.DAT` when the BSP and its bake settings match
+  (`-fast` / `-extreme` bakes are accepted at any quality) instead of baking again.
+- An export running inside wow.export can be paused but not cancelled from the tool.
+- Windows only (process suspend / resume, the launcher, Edge app window). The pipeline scripts themselves are not.
+
 ## Licence
 
 GPL-2.0 (`LICENSE`). See `CREDITS.md`: wow.export (MIT) is driven from outside and not included; the BSP tools are

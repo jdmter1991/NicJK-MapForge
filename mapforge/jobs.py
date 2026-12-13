@@ -214,8 +214,11 @@ class Ctx:
                 tail = (tail + [line])[-30:]
                 if progress_re:
                     m = re.findall(r"(\d+)\s*/\s*(\d+)", line)
+                    pc = re.search(r"(\d+(?:\.\d+)?)\s*%\s*$", line)
                     if m and int(m[-1][1]) > 0 and int(m[-1][0]) <= int(m[-1][1]):
                         self.progress(int(m[-1][0]) / int(m[-1][1]), line[:160])
+                    elif pc and float(pc.group(1)) <= 100:
+                        self.progress(float(pc.group(1)) / 100, line.strip()[:160])
                     else:
                         self.progress(None, line[:160])
             code = self.proc.wait()
@@ -426,8 +429,16 @@ def launch_wowexport(cfg):
     rt = config.path(cfg, "wowexport_runtime")
     if not rt or not os.path.isfile(os.path.join(rt, "nw.exe")):
         raise StepError("the wow.export runtime folder is not set (Settings)")
-    subprocess.Popen([os.path.join(rt, "nw.exe"), "."], cwd=rt, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    # wow.export outlives the tool: its own process group, no console, and out of the tool's job object if allowed
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    for extra in (getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000), 0):
+        try:
+            subprocess.Popen([os.path.join(rt, "nw.exe"), "."], cwd=rt, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL, creationflags=flags | extra)
+            return
+        except OSError:
+            if not extra:
+                raise
 
 
 def step_source(ctx):
@@ -451,7 +462,14 @@ def step_source(ctx):
     st = cdp.script(port, "status", timeout=10)
     if not st.get("casc"):
         src = ctx.cfg.get("wow_source") or "cdn"
-        ctx.log("loading the WoW data (%s): %s" % (src, cdp.script(port, "open_source", {"source": src}, timeout=120)))
+        for i in range(30):  # right after a start, wow.export's start screen may not be up yet
+            r = cdp.script(port, "open_source", {"source": src}, timeout=120)
+            if not str(r).startswith("no source-select"):
+                break
+            ctx.sleep(2)
+        ctx.log("loading the WoW data (%s): %s" % (src, r))
+        if str(r).startswith("no "):
+            raise StepError("could not load the WoW data: " + str(r))
     t0 = now()
     while True:
         ctx.sleep(2)
@@ -611,6 +629,7 @@ def step_lighting(ctx):
     ctx.log("installed next to the world file: " + ", ".join(installed))
     tm = Store._read(os.path.join(out, "work", "timings.json"))
     ctx.job["result"]["lighting"] = {"mode": mode, "files": installed, "timings": tm}
+    ctx.progress(1.0, "%d files installed (%s)" % (len(installed), steps))
 
 
 def step_bsplight(ctx):
@@ -639,6 +658,7 @@ def step_bsplight(ctx):
     ctx.job["result"]["bsplight"] = {"files": ["maps/" + os.path.basename(f) for f in new]}
     if not any(f.upper().endswith("_GI.DAT") for f in new):
         raise StepError("the bake wrote no <map>_LO_GI.DAT / _HI_GI.DAT")
+    ctx.progress(1.0, ", ".join(os.path.basename(f) for f in new))
 
 
 # --- game test
