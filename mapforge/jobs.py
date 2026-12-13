@@ -459,11 +459,23 @@ def step_source(ctx):
         else:
             raise StepError("wow.export did not open its DevTools port %d within 2 minutes" % port)
         ctx.sleep(3)
-    st = cdp.script(port, "status", timeout=10)
+    st = None
+    for i in range(60):  # a starting wow.export can be too busy to answer for a while
+        try:
+            st = cdp.script(port, "status", timeout=10)
+            break
+        except Exception as e:
+            ctx.progress(None, "waiting for wow.export to answer (%s)" % e)
+            ctx.sleep(2)
+    if st is None:
+        raise StepError("wow.export does not answer on port %d" % port)
     if not st.get("casc"):
         src = ctx.cfg.get("wow_source") or "cdn"
         for i in range(30):  # right after a start, wow.export's start screen may not be up yet
-            r = cdp.script(port, "open_source", {"source": src}, timeout=120)
+            try:
+                r = cdp.script(port, "open_source", {"source": src}, timeout=120)
+            except Exception as e:  # the call can time out while the load it started goes on
+                r = "load requested (%s)" % e
             if not str(r).startswith("no source-select"):
                 break
             ctx.sleep(2)
