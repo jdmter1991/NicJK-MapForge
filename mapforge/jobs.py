@@ -36,7 +36,8 @@ DEFAULT_TEST = ("togglemenu; team free; wait 300; cg_thirdperson 1; cg_thirdpers
                 "-moveup; +lookdown; wait 25; -lookdown; wait 60; screenshot; wait 100; +left; wait 90; -left; wait 60; screenshot; wait 100")
 
 DEFAULT_OPTIONS = {"lighting": "devogi", "rays": 128, "shadow_size": 8192, "rebuild": False, "rebuild_collision": False,
-                   "test": True, "test_cmds": DEFAULT_TEST, "package": True, "bsp_preset": "normal", "bsp_live": False}
+                   "test": True, "test_cmds": DEFAULT_TEST, "package": True, "bsp_preset": "normal", "bsp_live": False,
+                   "ship_bsp": True}
 
 
 class StepError(Exception):
@@ -169,6 +170,11 @@ class Ctx:
     @property
     def name(self):
         return self.job["map"]["name"]
+
+    @property
+    def mapfile(self):
+        """The map's path under maps/ without .bsp, as the game loads it (mp/duel1); the name for WoW maps."""
+        return self.job["map"].get("ingame") or self.name
 
     @property
     def game(self):
@@ -441,8 +447,34 @@ def launch_wowexport(cfg):
                 raise
 
 
+# wow.export's Maps tab keeps the exporter modules it loaded at start: after a change to them the instance must restart
+EXPORTER_FILES = ("src/js/3D/exporters/JATWorldBuilder.js", "src/js/modules/tab_maps.js", "src/js/map-viewer/FogDataProvider.js")
+
+
+def _restart_if_stale(ctx, port):
+    rt = ctx.p("wowexport_runtime")
+    pids = _wow_pids(ctx)
+    if not rt or not pids or not ctx.cfg.get("restart_wowexport_on_change", True):
+        return
+    started = min((t for t in (procs.start_time(p) for p in pids) if t), default=None)
+    newer = [f for f in EXPORTER_FILES if os.path.isfile(os.path.join(rt, f)) and started and os.path.getmtime(os.path.join(rt, f)) > started]
+    if not newer:
+        return
+    try:
+        st = cdp.script(port, "status", timeout=10)
+    except Exception:
+        st = {}
+    if st.get("busy") or (st.get("mf") or {}).get("state") == "running":
+        ctx.log("the exporter changed since wow.export started (%s), but it is busy: not restarting it" % ", ".join(newer))
+        return
+    ctx.log("the exporter changed since wow.export started (%s): restarting this wow.export (%s)" % (", ".join(newer), rt))
+    procs.kill(pids)
+    ctx.sleep(2)
+
+
 def step_source(ctx):
     port = _cdp_port(ctx)
+    _restart_if_stale(ctx, port)
     try:
         cdp.page(port)
         ctx.log("wow.export answers on port %d" % port)
@@ -651,7 +683,10 @@ def step_bsplight(ctx):
     src = ctx.job["map"]["bsp"]
     maps = os.path.join(ctx.game, "maps")
     os.makedirs(maps, exist_ok=True)
-    bsp = os.path.join(maps, ctx.name + ".bsp")
+    # the bake is only used when it sits next to the BSP's in-game path (maps/mp/duel1.bsp -> maps/mp/duel1_LO_GI.DAT)
+    # and the BSP is byte for byte the one baked
+    bsp = os.path.join(maps, *ctx.mapfile.split("/")) + ".bsp"
+    os.makedirs(os.path.dirname(bsp), exist_ok=True)
     if os.path.normcase(os.path.abspath(src)) != os.path.normcase(os.path.abspath(bsp)):
         shutil.copy2(src, bsp)
         ctx.log("copied %s -> %s" % (src, bsp))
@@ -664,12 +699,17 @@ def step_bsplight(ctx):
     if o.get("bsp_live"):
         args.append("-live")
     args.append(bsp)
-    before = set(glob.glob(os.path.join(maps, ctx.name + "*")))
+    stem = bsp[:-4]
+    before = set(glob.glob(stem + "*"))
     ctx.run(args, cwd=os.path.dirname(exe))
-    new = sorted(set(glob.glob(os.path.join(maps, ctx.name + "*_GI.DAT"))) | (set(glob.glob(os.path.join(maps, ctx.name + "*"))) - before))
-    ctx.job["result"]["bsplight"] = {"files": ["maps/" + os.path.basename(f) for f in new]}
+    new = sorted(set(glob.glob(stem + "*_GI.DAT")) | (set(glob.glob(stem + "*")) - before))
+    rel = lambda f: os.path.relpath(f, ctx.game).replace("\\", "/")
+    ctx.job["result"]["bsplight"] = {"files": [rel(f) for f in new]}
     if not any(f.upper().endswith("_GI.DAT") for f in new):
-        raise StepError("the bake wrote no <map>_LO_GI.DAT / _HI_GI.DAT")
+        raise StepError("the bake wrote no %s_LO_GI.DAT / _HI_GI.DAT" % rel(stem))
+    big = [f for f in new if os.path.getsize(f) >= 2 ** 31]
+    if big:  # the game's filesystem reads files with 32-bit sizes
+        raise StepError("%s is 2 GB or larger: the game cannot read it (bake at a lower quality)" % rel(big[0]))
     ctx.progress(1.0, ", ".join(os.path.basename(f) for f in new))
 
 
@@ -759,7 +799,7 @@ def step_test(ctx):
                 "+set", "s_volume", "0", "+set", "s_musicvolume", "0", "+set", "sv_pure", "0", "+set", "sv_maxclients", "8",
                 "+set", "g_gametype", "0", "+set", "bot_minplayers", "0", "+set", "g_inactivity", "0", "+set", "net_port", "29191",
                 "+set", "logfile", "2", "+set", "com_maxfps", "60", "+set", "cg_thirdPersonAlpha", "1",
-                "+devmap", ctx.name, "+exec", "mapforge_test.cfg"]
+                "+devmap", ctx.mapfile, "+exec", "mapforge_test.cfg"]
         ctx.progress(0.2, "game running")
         ctx.run(args, cwd=home, timeout=int(ctx.cfg.get("game_timeout") or 300), progress_re=False, ok_codes=None)
     finally:
@@ -787,8 +827,9 @@ def step_test(ctx):
     ctx.job["result"]["test"] = {"shots": got, "sheet": sheet, "warnings": warn[:40]}
     if not got:
         raise StepError("the game wrote no screenshots (did the map load? see qconsole.log in the job folder)")
-    if any(re.search(r"^(ERROR|Couldn't load|.*Drop)", w) and ctx.name in w for w in warn):
-        raise StepError("the game reported an error for the map: " + next(w for w in warn if ctx.name in w))
+    short = ctx.mapfile.split("/")[-1]
+    if any(re.search(r"^(ERROR|Couldn't load|.*Drop)", w) and short in w for w in warn):
+        raise StepError("the game reported an error for the map: " + next(w for w in warn if short in w))
     ctx.progress(1.0, "%d screenshots" % len(got))
 
 
@@ -823,18 +864,24 @@ def step_package(ctx):
         return "skipped"
     g = ctx.game
     name = ctx.name
+    mapfile = ctx.mapfile
     files = []
 
     def add(rel):
         if os.path.isfile(os.path.join(g, rel)) and rel not in files:
             files.append(rel)
 
-    for f in sorted(glob.glob(os.path.join(g, "maps", name + ".*")) + glob.glob(os.path.join(g, "maps", name + "_*"))):
+    stem = os.path.join(g, "maps", *mapfile.split("/"))
+    ship_bsp = ctx.job["kind"] == "wow" or ctx.job["options"].get("ship_bsp", True)
+    for f in sorted(glob.glob(stem + ".*") + glob.glob(stem + "_*")):
         b = os.path.basename(f)
         if b.endswith((".bak", ".tmp")) or b.endswith("_tworld_report.json") or ".ents." in b:
             continue
-        add("maps/" + b)
-    add("scripts/%s.arena" % name)
+        if not ship_bsp and not b.upper().endswith("_GI.DAT"):
+            continue  # a stock / existing map: only its bake goes into the pk3
+        add(os.path.relpath(f, g).replace("\\", "/"))
+    if ship_bsp:
+        add("scripts/%s.arena" % name)
     if ctx.job["kind"] == "wow":
         add("shaders/%s.shader" % name)
         add("shaders/wowmap_sys.shader")
@@ -846,7 +893,7 @@ def step_package(ctx):
             add(os.path.relpath(f, g).replace("\\", "/"))
     # the level shot (map menu / loading screen): the first test screenshot
     shots = (ctx.job["result"].get("test") or {}).get("shots") or []
-    if shots:
+    if shots and ship_bsp:
         try:
             from PIL import Image
             os.makedirs(os.path.join(g, "levelshots"), exist_ok=True)
@@ -854,9 +901,12 @@ def step_package(ctx):
                 os.path.join(g, "levelshots", name + ".jpg"), quality=90)
         except Exception as e:
             ctx.log("(no level shot: %s)" % e)
-    add("levelshots/%s.jpg" % name)
-    if not any(f.endswith(".bsp") for f in files):
-        raise StepError("maps/%s.bsp is missing in %s" % (name, g))
+    if ship_bsp:
+        add("levelshots/%s.jpg" % name)
+    if ship_bsp and not any(f.endswith(".bsp") for f in files):
+        raise StepError("maps/%s.bsp is missing in %s" % (mapfile, g))
+    if not files:
+        raise StepError("nothing to pack for maps/%s" % mapfile)
     outdir = ctx.p("pk3_dir") or os.path.join(WORK, "pk3")
     os.makedirs(outdir, exist_ok=True)
     pk3 = os.path.join(outdir, "zz_%s.pk3" % name)

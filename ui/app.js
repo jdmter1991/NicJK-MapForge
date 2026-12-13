@@ -85,7 +85,7 @@ $('#tilesNone').onclick = () => { TILES.sel.clear(); drawTiles(); };
 }
 
 const options = () => ({ lighting: $('#oLight').value, rays: +$('#oRays').value, shadow_size: +$('#oShadow').value, rebuild: $('#oRebuild').checked,
-	test: $('#oTest').checked, package: $('#oPackage').checked, test_cmds: $('#oCmds').value, bsp_preset: $('#bPreset').value, bsp_live: $('#bLive').checked });
+	test: $('#oTest').checked, package: $('#oPackage').checked, test_cmds: $('#oCmds').value, bsp_preset: $('#bPreset').value, bsp_live: $('#bLive').checked, ship_bsp: $('#bShip').checked });
 $('#addBtn').onclick = async () => {
 	try {
 		const t = tab();
@@ -97,7 +97,7 @@ $('#addBtn').onclick = async () => {
 			const r = await api('/api/jobs', { kind: 'list', text: $('#listText').value, options: options() });
 			toast(r.added + ' maps added');
 		} else {
-			await api('/api/jobs', { kind: 'bsp', options: options(), map: { bsp: $('#bPath').value, name: $('#bName').value.trim() } });
+			await api('/api/jobs', { kind: 'bsp', options: options(), map: { bsp: $('#bPath').value, ingame: $('#bIngame').value.trim(), name: $('#bName').value.trim() } });
 			toast('added');
 		}
 		refresh();

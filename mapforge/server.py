@@ -162,7 +162,17 @@ class Handler(BaseHTTPRequestHandler):
                     bsp = m["bsp"].strip().strip('"')
                     if not os.path.isfile(bsp):
                         return self._send(400, {"error": "no such file: " + bsp})
-                    m = {"bsp": bsp, "name": m.get("name") or os.path.splitext(os.path.basename(bsp))[0], "title": m.get("title") or ""}
+                    # the in-game path: what follows maps/ in the file's path (mp/duel1), else the file name
+                    ingame = (m.get("ingame") or "").strip().strip("/").replace("\\", "/")
+                    if ingame.lower().endswith(".bsp"):
+                        ingame = ingame[:-4]
+                    if not ingame:
+                        parts = os.path.normpath(bsp).replace("\\", "/").split("/")
+                        low = [x.lower() for x in parts]
+                        k = len(low) - 1 - low[::-1].index("maps") if "maps" in low else len(parts) - 1
+                        ingame = "/".join(parts[k + 1:]) if k < len(parts) - 1 else parts[-1]
+                        ingame = ingame[:-4] if ingame.lower().endswith(".bsp") else ingame
+                    m = {"bsp": bsp, "ingame": ingame, "name": m.get("name") or jobs.slug(ingame.replace("/", "_")), "title": m.get("title") or ingame}
                 j = s.add(kind, m, b.get("options"))
                 r.wake.set()
                 return self._send(200, j)

@@ -19,7 +19,7 @@ It also relights compiled **BSP maps** with DevoGI (DevoQ3Map2's `-devogi` light
 | **Export** | wow.export's Maps tab → *Jedi Academy (tworld)* export of the chosen tiles: terrain with baked textures, buildings, doodads, liquids, collision meshes; then `JATWorldBuilder` writes the world file and, through the BSP tools, the collision BSP and player starts. The playable area comes from WoW's own world map (`UiMapAssignment`). | `maps/<name>.tworld`, `.bsp`, `shaders/<name>.shader`, `textures/wow/<map>/…`, `scripts/<name>.arena` |
 | **Collision BSP + player starts** | checks the BSP and its starts; if the export did not write them (or *rebuild* is ticked) runs `write_collision_bsp_wow.py` and `fix_spawns.py --box <playable area>` itself. Draws a picture of the starts. | `maps/<name>.bsp` with `info_player_*` |
 | **Lighting** | `wow_bake.py` (DevoGI tools folder): sun shadow map, vertex AO and DevoGI vertex GI from WoW's own sun / ambient light and the map's textures; the files are installed next to the world file | `maps/<name>_shadow.dds`, `.tshadow`, `.tao`, `.tgi`, `.tgix`, `_gi.dds` |
-| **DevoGI lightmap bake** (BSP maps) | `mapcompiler -game ja -devogi [-fast\|-extreme] [-live] maps/<name>.bsp` (DevoQ3Map2) | `maps/<name>_LO_GI.DAT` / `_HI_GI.DAT` |
+| **DevoGI lightmap bake** (BSP maps) | `mapcompiler -game ja -devogi [-fast\|-extreme] [-live] maps/<path>.bsp` (DevoQ3Map2), on a copy of the BSP at its in-game path | `maps/<path>_LO_GI.DAT` / `_HI_GI.DAT` |
 | **Game test** | waits for `bench.lock` and for any running NicJK game, adds its own lock line, runs the NicJK build on the map (`devmap`) with your console script, collects the screenshots and the console log, makes a contact sheet, removes only its own lock line | `work/jobs/<id>/shots/`, `contact_sheet.jpg`, `qconsole.log` |
 | **Package** | zips the map's files (world, BSP, lighting, shaders, textures, arena, a level shot from the first screenshot) | `work/pk3/zz_<name>.pk3` |
 
@@ -79,6 +79,14 @@ The values go to `config.local.json` (not committed). `config.json` has the defa
 5. Each job shows its steps with status, time and progress; click it for the step logs and results (export summary,
    player-start map, lighting files, contact sheet, console warnings, pk3).
 
+### BSP maps
+
+The game uses a DevoGI bake only when it is named after the BSP's in-game path (`maps/mp/duel1.bsp` →
+`maps/mp/duel1_LO_GI.DAT`, in the search path or a pk3), only for the byte-identical BSP, and only under 2 GB. *fast*
+and *extreme* bakes are accepted at any in-game DevoGI settings; a *normal* bake must match them, or the game offers
+to rebake. So the BSP tab takes the **in-game path** (read from the file's path after `maps/` when left empty) and, for
+stock or already-released maps, **include the BSP in the pk3** can be unticked: the pk3 then holds only the bake.
+
 ### Controls
 
 - **Pause / Resume** (running job): suspends the step's processes (the bake, the game, or wow.export's own processes
@@ -127,11 +135,18 @@ The interface uses a small JSON API that scripts can use too: `GET /api/state`, 
   shadow files), 27 MB pk3. Pause / resume during the export, and *Retry* after closing the tool mid-step.
 - **mp/duel1** (stock BSP) relit with DevoQ3Map2 `-devogi -fast`: 73 min on a busy machine, `_LO_GI.DAT` in a pk3.
 
+### wow.export restarts
+
+wow.export's Maps tab keeps the exporter code it loaded at start. Before an export, MapForge compares the exporter
+files (`JATWorldBuilder.js`, `tab_maps.js`, `FogDataProvider.js`) with the start time of the wow.export set in
+Settings and restarts that instance when they are newer and it is idle (setting *Restart wow.export after exporter
+changes*). Other wow.export instances are never touched.
+
 ## Known limits
 
 - The game test uses the renderer set in Settings. A BSP map's DevoGI bake only shows in game with a renderer that
-  has DevoGI (the DevoGI port of NicJK); it loads `maps/<map>_LO_GI.DAT` when the BSP and its bake settings match
-  (`-fast` / `-extreme` bakes are accepted at any quality) instead of baking again.
+  has DevoGI (the DevoGI port of NicJK), and WoW maps' own lighting (`maps/<name>.twlight`, packed with the map) needs
+  the renderer's WoW lighting mode (`r_tworldWoWLight`); with an older renderer the test still runs, lit the old way.
 - An export running inside wow.export can be paused but not cancelled from the tool.
 - Windows only (process suspend / resume, the launcher, Edge app window). The pipeline scripts themselves are not.
 

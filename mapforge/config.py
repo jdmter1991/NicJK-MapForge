@@ -15,6 +15,7 @@ FIELDS = {
     "wowexport_runtime": ("wow.export runtime", "Folder with nw.exe and package.json of a wow.export build (our fork) started with --remote-debugging-port."),
     "cdp_port": ("wow.export DevTools port", "The --remote-debugging-port in that package.json."),
     "wow_source": ("WoW data source", "'local:<WoW install folder>' or 'cdn' (retail build from Blizzard's CDN)."),
+    "restart_wowexport_on_change": ("Restart wow.export after exporter changes", "true: before an export, restart the wow.export above if its exporter files are newer than it (it keeps the code it loaded). Only when it is idle."),
     "staging_dir": ("wow.export export folder", "Optional: where wow.export writes the tile OBJs (its Export Directory). Empty keeps the instance's own setting."),
     "ja_map_tools": ("Collision BSP tools", "Folder with write_collision_bsp_wow.py, fix_spawns.py and wow_map_config.json."),
     "devogi_tools": ("tworld lighting tools", "Folder with wow_bake.py (sun shadow, vertex AO, DevoGI vertex GI). Empty: the lighting step is skipped."),
@@ -36,6 +37,7 @@ DEFAULTS = {
     "wowexport_runtime": "",
     "cdp_port": 9446,
     "wow_source": "cdn",
+    "restart_wowexport_on_change": True,
     "staging_dir": "",
     "ja_map_tools": "vendor/ja_map",
     "devogi_tools": "",
@@ -75,7 +77,12 @@ def save_local(values):
     cur = _read(LOCAL_FILE)
     for k, v in values.items():
         if k in DEFAULTS:
-            cur[k] = int(v) if isinstance(DEFAULTS[k], int) and str(v).strip().lstrip("-").isdigit() else v
+            if isinstance(DEFAULTS[k], bool):
+                cur[k] = v if isinstance(v, bool) else str(v).strip().lower() in ("1", "true", "yes", "on")
+            elif isinstance(DEFAULTS[k], int) and str(v).strip().lstrip("-").isdigit():
+                cur[k] = int(v)
+            else:
+                cur[k] = v
     with open(LOCAL_FILE, "w", encoding="utf-8") as f:
         json.dump(cur, f, indent=1)
 

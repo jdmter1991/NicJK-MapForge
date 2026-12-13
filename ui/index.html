@@ -46,12 +46,14 @@
 			<textarea id="listText" rows="10" spellcheck="false" placeholder="3070|3070|wow_seatofpantheon|Seat of the Pantheon|2048|"></textarea>
 		</div>
 		<div class="panel hidden" data-panel="bsp">
-			<p class="muted">Relight a compiled BSP map with DevoGI (DevoQ3Map2 <code>-devogi</code>). The BSP is copied into the test home's maps folder and baked there.</p>
+			<p class="muted">Relight a compiled BSP map with DevoGI (DevoQ3Map2 <code>-devogi</code>). The BSP is copied into the test home under its in-game path and baked there: the game uses <code>maps/&lt;path&gt;_LO_GI.DAT</code> only next to that path and only for the identical BSP. <i>fast</i> and <i>extreme</i> bakes load at any in-game DevoGI settings; <i>normal</i> must match them or the game offers a rebake.</p>
 			<label>BSP file<input id="bPath" placeholder="C:\...\maps\mymap.bsp"></label>
 			<div class="grid2">
-				<label>Map name<input id="bName" placeholder="from the file name"></label>
+				<label>In-game path <span class="muted">(under maps/, no .bsp)</span><input id="bIngame" placeholder="from the file: mp/duel1"></label>
+				<label>Job / pk3 name<input id="bName" placeholder="from the in-game path"></label>
 				<label>Quality<select id="bPreset"><option value="fast">fast (32 rays, 4 bounces)</option><option value="normal" selected>normal (128 rays, 8 bounces)</option><option value="extreme">extreme</option></select></label>
 				<label class="check"><input type="checkbox" id="bLive"> high spec (live lights: _HI_GI.DAT)</label>
+				<label class="check"><input type="checkbox" id="bShip" checked> include the BSP in the pk3 (untick for stock maps: only the bake is packed)</label>
 			</div>
 		</div>
 		<details id="opts" open>

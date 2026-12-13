@@ -63,6 +63,22 @@ def image_path(pid):
     return buf.value if ok else ""
 
 
+def start_time(pid):
+    """When the process started (Unix time), or None."""
+    if not IS_WIN:
+        return None
+    h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return None
+    c, e, k, u = (wintypes.FILETIME() for _ in range(4))
+    ok = k32.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(k), ctypes.byref(u))
+    k32.CloseHandle(h)
+    if not ok:
+        return None
+    ft = (c.dwHighDateTime << 32) | c.dwLowDateTime
+    return ft / 1e7 - 11644473600.0
+
+
 def tree(pid):
     """pid and all its descendants."""
     procs = processes()
