@@ -9,7 +9,7 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import cdp, config, jobs, procs
+from . import cdp, config, jobs, procs, recipes
 
 UI = os.path.join(config.ROOT, "ui")
 
@@ -121,6 +121,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not full.startswith(os.path.normpath(base)):
                     return self._send(403, {"error": "no"})
                 return self._file(full)
+            if p == "/api/recipes":
+                c = config.load()
+                out = []
+                for n in recipes.names():
+                    r = recipes.load(n)
+                    out.append({"name": n, "map": r.get("map"), "title": r.get("title"), "comment": r.get("_comment", ""),
+                                "project": recipes.project_default(c, n), "ref": "",
+                                "stages": {k: len(v) for k, v in (r.get("stages") or {}).items()}})
+                return self._send(200, out)
             if p == "/api/prebake/maps":
                 c = config.load()
                 r = jobs.list_maps(c)
@@ -162,6 +171,16 @@ class Handler(BaseHTTPRequestHandler):
                     r.wake.set()
                     return self._send(200, {"added": len(made)})
                 m = b["map"]
+                if kind == "blend":
+                    rcp = recipes.load(m["recipe"])
+                    proj = (m.get("project") or "").strip().strip('"') or recipes.project_default(config.load(), m["recipe"])
+                    if not proj or not os.path.isdir(proj):
+                        return self._send(400, {"error": "the project folder does not exist: %s" % (proj or "(not set)")})
+                    m = {"recipe": m["recipe"], "project": proj, "ref": (m.get("ref") or "").strip().strip('"'),
+                         "name": rcp["map"], "title": rcp.get("title") or rcp["map"]}
+                    j = s.add("blend", m, b.get("options"))
+                    r.wake.set()
+                    return self._send(200, j)
                 if kind == "wow":
                     m = {"id": int(m["id"]), "dir": m["dir"], "name": m.get("name") or "wow_" + jobs.slug(m["dir"]),
                          "title": m.get("title") or m["dir"], "quality": int(m.get("quality") or 1024), "tiles": m.get("tiles") or None}

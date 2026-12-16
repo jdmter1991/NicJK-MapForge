@@ -18,9 +18,10 @@ let selJob = null, selStep = null, logOffset = 0, logKey = '';
 $$('#newTabs button').forEach((b) => b.onclick = () => {
 	$$('#newTabs button').forEach((x) => x.classList.toggle('on', x === b));
 	$$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== b.dataset.tab));
-	const pb = b.dataset.tab === 'prebake';
-	$('#opts').classList.toggle('hidden', pb); $('#addBtn').parentElement.classList.toggle('hidden', pb);
-	if (pb && !PB) loadPrebake();
+	const own = b.dataset.tab === 'prebake' || b.dataset.tab === 'blend';
+	$('#opts').classList.toggle('hidden', own); $('#addBtn').parentElement.classList.toggle('hidden', own);
+	if (b.dataset.tab === 'prebake' && !PB) loadPrebake();
+	if (b.dataset.tab === 'blend' && !RC) loadRecipes();
 });
 const tab = () => $('#newTabs button.on').dataset.tab;
 
@@ -139,7 +140,7 @@ function drawQueue() {
 		const cur = S.steps[j.kind].map((k) => j.steps[k]).find((s) => ['running', 'paused', 'failed', 'interrupted', 'stopped'].includes(s.status));
 		const err = cur && ['failed', 'interrupted'].includes(cur.status);
 		return `<div class="job${selJob === j.id ? ' sel' : ''}" data-id="${j.id}">
-			<div class="top"><div><span class="t">${esc(j.map.title || j.map.name)}</span><span class="n">${esc(j.map.name)}${j.kind === 'wow' ? ' &middot; map ' + j.map.id + ' &middot; ' + (j.map.tiles ? j.map.tiles.length + ' tiles' : 'all tiles') + ' &middot; ' + j.map.quality : j.kind === 'prebake' ? ' &middot; DevoGI prebake, ' + j.options.spec + ' spec' : ' &middot; BSP'}</span></div>
+			<div class="top"><div><span class="t">${esc(j.map.title || j.map.name)}</span><span class="n">${esc(j.map.name)}${j.kind === 'wow' ? ' &middot; map ' + j.map.id + ' &middot; ' + (j.map.tiles ? j.map.tiles.length + ' tiles' : 'all tiles') + ' &middot; ' + j.map.quality : j.kind === 'prebake' ? ' &middot; DevoGI prebake, ' + j.options.spec + ' spec' : j.kind === 'blend' ? ' &middot; Blender map, recipe ' + j.map.recipe + ', GI ' + j.options.gi_mode : ' &middot; BSP'}</span></div>
 			<div class="btns"><span class="badge st-${j.state}">${j.state}</span>${jobButtons(j)}</div></div>
 			<div class="steps">${steps}</div>
 			${cur?.msg ? `<div class="msg${err ? ' err' : ''}">${esc(cur.msg)}</div>` : ''}</div>`;
@@ -312,3 +313,27 @@ function drawSleep() {
 	$('#sleepBox').classList.toggle('hidden', !on);
 	if (on) $('#sleepN').textContent = Math.max(0, Math.round(S.sleepAt - S.now));
 }
+
+// ---------------------------------------------------------------- Blender maps (recipes)
+let RC = null;
+async function loadRecipes() {
+	try { RC = await api('/api/recipes'); } catch (e) { $('#rcInfo').textContent = e.message; return; }
+	$('#rcName').innerHTML = RC.map((r) => `<option value="${esc(r.name)}">${esc(r.title || r.name)}</option>`).join('');
+	showRecipe();
+}
+function showRecipe() {
+	const r = RC.find((x) => x.name === $('#rcName').value);
+	if (!r) return;
+	$('#rcProject').value = r.project || '';
+	$('#rcInfo').innerHTML = `map <code>${esc(r.map)}</code>; stages: ${Object.entries(r.stages).map(([k, n]) => esc(k) + ' (' + n + ')').join(', ')}`;
+}
+$('#rcName').onchange = showRecipe;
+$('#rcGo').onclick = async () => {
+	const stages = [['rcExport', 'blend_export'], ['rcCook', 'cook'], ['rcCol', 'blend_collision'], ['rcLight', 'source_light']].filter(([id]) => $('#' + id).checked).map(([, k]) => k);
+	try {
+		await api('/api/jobs', { kind: 'blend', map: { recipe: $('#rcName').value, project: $('#rcProject').value.trim(), ref: $('#rcRef').value.trim() },
+			options: { blend_stages: stages, gi_mode: $('#rcGi').value, tag: $('#rcTag').value.trim() || 'mapforge', test: $('#rcTest').checked, package: $('#rcPk3').checked, test_cmds: $('#oCmds').value } });
+		toast('added ' + $('#rcName').selectedOptions[0].textContent);
+		refresh();
+	} catch (e) { toast(e.message, 6000); }
+};

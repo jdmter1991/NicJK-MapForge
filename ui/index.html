@@ -22,6 +22,7 @@
 	<section id="left">
 		<div class="tabs" id="newTabs">
 			<button data-tab="wow" class="on">WoW map</button>
+			<button data-tab="blend">Blender map (Naboo Theed)</button>
 			<button data-tab="list">Batch list</button>
 			<button data-tab="bsp">BSP map</button>
 			<button data-tab="prebake">DevoGI prebake</button>
@@ -56,6 +57,24 @@
 				<label class="check"><input type="checkbox" id="bLive"> high spec (live lights: _HI_GI.DAT)</label>
 				<label class="check"><input type="checkbox" id="bShip" checked> include the BSP in the pk3 (untick for stock maps: only the bake is packed)</label>
 			</div>
+		</div>
+		<div class="panel hidden" data-panel="blend">
+			<p class="muted">A map made in Blender, built with its own pipeline's tools (the Naboo Theed port: .blend &rarr; cooked world, collision, bot routes, spawns, the source scene's own lighting, pk3). A <b>recipe</b> in <code>recipes/</code> lists each stage's commands; MapForge runs them with progress, logs, pause and resume, and writes the map into its own game folder (never the project's game folder).</p>
+			<label>Recipe<select id="rcName"></select></label>
+			<div id="rcInfo" class="muted"></div>
+			<label>Project folder <span class="muted">(the pipeline's folder with its tools and export)</span><input id="rcProject"></label>
+			<label>Reference game folder <span class="muted">(files no stage writes are copied from it; empty = the recipe's)</span><input id="rcRef" placeholder="recipe default"></label>
+			<div class="grid2">
+				<label class="check"><input type="checkbox" id="rcExport"> Blender export (re-read the .blend: hours)</label>
+				<label class="check"><input type="checkbox" id="rcCook" checked> Cook (world file + textures)</label>
+				<label class="check"><input type="checkbox" id="rcCol" checked> Collision, bot routes, spawns</label>
+				<label class="check"><input type="checkbox" id="rcLight" checked> Source lighting bake</label>
+				<label>GI (bounce light)<select id="rcGi"><option value="bake" selected>bake (hours)</option><option value="reuse">reuse the last bake's parts (seconds; world unchanged)</option><option value="skip">skip</option></select></label>
+				<label>pk3 tag<input id="rcTag" value="mapforge"></label>
+				<label class="check"><input type="checkbox" id="rcTest" checked> game test with screenshots</label>
+				<label class="check"><input type="checkbox" id="rcPk3" checked> package (the map's own packer)</label>
+			</div>
+			<div class="row end"><button id="rcGo" class="primary">Add to queue</button></div>
 		</div>
 		<div class="panel hidden" data-panel="prebake">
 			<p class="muted">Bake DevoGI lighting for many BSP maps in one go, like DevoJK's Precompile tool: tick maps, choose the spec, <b>Prebake</b>. They bake one after another with DevoQ3Map2, with the bake settings of the player's config, so the game loads them instead of baking on first load. Files: <code>maps/&lt;map&gt;_LO_GI.DAT</code> (high spec: <code>_HI_GI.DAT</code>) in the output folder.</p>

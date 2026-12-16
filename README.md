@@ -7,7 +7,8 @@ the game with screenshots and package it as a pk3. Several maps run as a batch q
 progress and log, failed jobs continue from the step that failed, and a running job can be paused (its processes
 are suspended, for example while recording) and resumed.
 
-It also relights compiled **BSP maps** with DevoGI (DevoQ3Map2's `-devogi` lightmap bake), tests and packages them,
+It also builds **maps made in Blender** with their own pipeline (the Naboo Theed port: `.blend` → cooked world,
+collision, bot routes, spawns, the source scene's own lighting, pk3), relights compiled **BSP maps** with DevoGI (DevoQ3Map2's `-devogi` lightmap bake), tests and packages them,
 and **prebakes** DevoGI lighting for many maps at once, like DevoJK's Precompile tool.
 
 ![Queue with a finished map, its export summary, player starts and game-test contact sheet](docs/screenshots/queue_done.png)
@@ -87,6 +88,28 @@ The game uses a DevoGI bake only when it is named after the BSP's in-game path (
 and *extreme* bakes are accepted at any in-game DevoGI settings; a *normal* bake must match them, or the game offers
 to rebake. So the BSP tab takes the **in-game path** (read from the file's path after `maps/` when left empty) and, for
 stock or already-released maps, **include the BSP in the pk3** can be unticked: the pk3 then holds only the bake.
+
+### Blender maps (Naboo Theed)
+
+The **Blender map** tab runs a map's own pipeline from a **recipe** (`recipes/<name>.json`): the commands of each
+stage, with paths relative to the pipeline's project folder. `recipes/naboo_theed.json` holds the Naboo Theed port's
+chain (`naboo/tools`, as in its `rebuild_world_chain.sh`):
+
+| Stage | What runs |
+|---|---|
+| Blender export (off by default) | one Blender session, read-only on the `.blend`: `export_region.py` (objects, materials, textures, collision, spawn candidates), `export_extras*.py` (sky, terrain, water, detail, far), `export_scatter.py`, `bake_sky.py`, `export_object_materials.py`, `audit_sky_probe.py`; then the material and ground bakes |
+| Cook | seed the files no stage writes (portals, doors, music, sky box, arena, level shots) from the reference game folder; `cook_v1.py` → `maps/naboo_theed.tworld` and its side files, textures to DDS, vertex AO, sky occlusion |
+| Collision, routes, spawns | collision terrain and water, floor fill, `write_collision_bsp.py`, bot routes, spawns, BSP again |
+| Source lighting | Naboo keeps the lighting of its source scene: glow lights, leaf translucency, billboard cards, sun shadow (main and detail), lamp occlusion, fog, GI inputs and the vertex GI bake (*bake*: hours; *reuse*: the last bake's saved parts, seconds, valid while the world is unchanged; *skip*) |
+| Game test | the map with its renderer settings (`r_tworldInstancing`, `r_tworldShadows`, `r_tworldPBR`) |
+| Package | the map's own packer (`build_pk3.py`: map pk3 + texture pk3s, each under the engine's zip limit) |
+
+The map is written into MapForge's own game folder (*Test home*), never into the project's game folder. The project
+folder of a recipe is remembered in `config.local.json` (`blend_projects`). A new Blender map gets its own recipe
+file. A failed or interrupted stage continues after its last finished command when retried; *Run from this step*
+starts it over.
+
+![Blender map tab with a finished Naboo Theed build](docs/screenshots/blend.png)
 
 ### DevoGI prebake (many maps at once)
 
@@ -170,6 +193,11 @@ wow.export keeps the code it loaded at start (its Maps tab keeps the exporter). 
 wow.export's code (`src/js/**/*.js`: the exporter, the light model, the map viewer) with the start time of the
 wow.export set in Settings and restarts that instance when they are newer and it is idle (setting *Restart wow.export after exporter
 changes*). Other wow.export instances are never touched.
+
+- **Naboo Theed** from its pipeline's export (Blender export not re-run): cook 12 min (world file, 1,171 materials,
+  DDS textures, vertex AO, sky occlusion), collision, routes and spawns 29 min, source lighting 23 min (GI from the
+  last bake's saved parts), game test (76,954 placements, AO, GI, sky occlusion, sun shadows, 836 lamps, PBR load),
+  map pk3 1.4 GB + texture pk3 1.4 GB. The full GI bake (about 3.5 hours) and the Blender export stage were not run.
 
 ## Known limits
 

@@ -1,0 +1,76 @@
+{
+ "_comment": "Naboo Theed (Battlefront II 2017 scene in Blender) -> NicJK cooked world. The commands of the Naboo pipeline (naboo/tools, rebuild_world_chain.sh), with {game} = MapForge's own game folder instead of devgame_naboo. Paths in vars are relative to the project folder (the Naboo pipeline folder, 'naboo').",
+ "map": "naboo_theed",
+ "title": "Naboo Theed (BF2017) port",
+ "vars": {
+  "tools": "tools",
+  "build_tools": "build_tools",
+  "config": "tools/naboo_config.json",
+  "export": "export/city",
+  "audit": "export/audit",
+  "q3base": "q3base/base",
+  "ref": "../devgame_naboo/nicjk"
+ },
+ "values": {"region": "city"},
+ "blender_from_config": true,
+ "test_timeout": 900,
+ "game_args": ["+set", "r_tworldInstancing", "1", "+set", "r_tworldShadows", "1", "+set", "r_tworldPBR", "1"],
+ "stages": {
+  "blend_export": [
+   {"note": "the scene's objects, materials, base-colour textures, collision triangles and spawn candidates of the region"},
+   {"blender": ["export_region.py", "{config}", "{region}", "{export}", "dump", "collision", "textures", "spawns"]},
+   {"blender": ["export_extras.py", "{config}", "{export}", "sky", "terrain", "water"]},
+   {"blender": ["export_extras2.py", "{config}", "{export}", "detail", "far"]},
+   {"blender": ["export_scatter.py", "{export}/dump/scatter"]},
+   {"blender": ["bake_sky.py", "{export}/dump/sky2", "1024"]},
+   {"blender": ["export_object_materials.py", "{export}"]},
+   {"blender": ["audit_sky_probe.py", "{audit}"]},
+   {"note": "the material and ground bakes of the cook's inputs (each starts Blender itself)"},
+   {"py": ["bake_materials.py", "{export}"]},
+   {"py": ["bake_ground.py", "{export}"]},
+   {"py": ["bake_ground_packs.py", "{export}"]}
+  ],
+  "cook": [
+   {"note": "files the later steps do not write: portals, the source scene's lights, sky brightness, doors, music, sky box, arena, level shots, readme"},
+   {"seed": ["maps/{map}.tportal", "maps/{map}_source.tlights", "maps/{map}.tenv", "models/map_objects/{map}", "music/{map}", "textures/naboo/env", "shaders/naboo_doors.shader",
+             "scripts/{map}.arena", "levelshots/{map}.jpg", "levelshots_16_9/{map}.jpg", "{map}_readme.txt"],
+    "refs_in": ["shaders/naboo_doors.shader", "models/map_objects/{map}"], "refs_prefix": "textures/naboo/"},
+   {"py": ["cook_v1.py", "{export}", "{map}", "{game}"]},
+   {"py": ["normal_maps_as_source_reads.py", "{game}", "{export}"]},
+   {"py": ["convert_textures_dds.py", "{game}"]},
+   {"exe": ["{build_tools}/bake_vertex_ao.exe", "{game}/maps/{map}.tworld", "{game}/maps/{map}.tao", "96", "24"]},
+   {"py": ["bake_sky_occlusion.py", "{export}", "{game}", "{map}", "{region}"]}
+  ],
+  "collision": [
+   {"py": ["build_collision_terrain.py", "{export}", "{region}"]},
+   {"py": ["fill_floor_holes.py", "{export}", "{game}/maps/{map}.tworld"]},
+   {"py": ["write_collision_bsp.py", "{export}", "{map}"]},
+   {"py": ["make_bot_routes.py", "{export}", "{map}", "{export}/botroutes/{map}.wnt", "400"]},
+   {"py": ["centre_spawns.py", "{export}", "{map}", "{export}/objects.json", "{export}/botroutes/{map}.wnt"]},
+   {"py": ["write_collision_bsp.py", "{export}", "{map}"]},
+   {"copy": ["{q3base}/maps/{map}_own.bsp", "{game}/maps/{map}.bsp"]},
+   {"copy_opt": ["{q3base}/maps/{map}.tcol", "{game}/maps/{map}.tcol"]},
+   {"copy": ["{export}/botroutes/{map}.wnt", "{game}/botroutes/{map}.wnt"]},
+   {"py": ["visual_vs_collision.py", "{game}", "{map}", "{region}", "60000"], "optional": true}
+  ],
+  "source_light": [
+   {"note": "Naboo keeps the lighting of its source scene (never relit with DevoGI by default)"},
+   {"py": ["glow_lights.py", "{game}", "{map}"]},
+   {"py": ["set_leaf_translucency.py", "{game}", "{map}"]},
+   {"py": ["billboard_cards.py", "{game}", "{map}", "{export}", "{export}/gi_inputs.txt.cards"]},
+   {"py": ["bake_sun_shadow.py", "{game}", "{map}", "--cards", "{export}/gi_inputs.txt.cards"]},
+   {"copy": ["{game}/maps/{map}_shadow.dds", "{game}/maps/{map}_shadow_sun.dds"]},
+   {"py": ["bake_sun_shadow.py", "{game}", "{map}", "--detail", "--cards", "{export}/gi_inputs.txt.cards"]},
+   {"py": ["bake_lamp_occlusion.py", "{game}", "{map}", "{export}"]},
+   {"py": ["write_tfog.py", "{config}", "{game}", "{map}"]},
+   {"py": ["bake_gi_inputs.py", "{game}", "{map}", "{audit}/sky_probe.json", "{export}/gi_inputs.txt"]},
+   {"gi": ["{build_tools}/bake_vertex_gi.exe", "{game}/maps/{map}.tworld", "{export}/gi_inputs.txt", "{job}/gi/{map}.tgi", "64", "{game}/maps/{map}.tsky"],
+    "parts": "{export}/gi/parts.raw"},
+   {"copy": ["{job}/gi/{map}.tgi", "{game}/maps/{map}.tgi"], "gi_install": true},
+   {"py": ["pack_gix.py", "{job}/gi/{map}.tgix", "{game}/maps", "{map}"], "gi_install": true}
+  ],
+  "package": [
+   {"py": ["build_pk3.py", "{game}", "{map}", "{pk3}", "{tag}"]}
+  ]
+ }
+}

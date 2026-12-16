@@ -20,7 +20,7 @@ import traceback
 import uuid
 import zipfile
 
-from . import cdp, config, procs
+from . import cdp, config, procs, recipes
 
 ROOT = config.ROOT
 WORK = os.path.join(ROOT, "work")
@@ -28,8 +28,10 @@ JOBS = os.path.join(WORK, "jobs")
 
 STEPS = {"wow": ["source", "export", "collision", "lighting", "test", "package"],
          "bsp": ["bsplight", "test", "package"],
-         "prebake": ["prebake"]}
-LABELS = {"prebake": "DevoGI prebake", "source": "wow.export + WoW data", "export": "Export (tiles -> tworld)", "collision": "Collision BSP + player starts",
+         "prebake": ["prebake"],
+         "blend": ["blend_export", "cook", "blend_collision", "source_light", "test", "package"]}
+LABELS = {"prebake": "DevoGI prebake", "blend_export": "Blender export", "cook": "Cook (tworld + textures)",
+          "blend_collision": "Collision, routes, spawns", "source_light": "Source lighting bake", "source": "wow.export + WoW data", "export": "Export (tiles -> tworld)", "collision": "Collision BSP + player starts",
           "lighting": "Lighting bake", "bsplight": "DevoGI lightmap bake", "test": "Game test", "package": "Package pk3"}
 
 DEFAULT_TEST = ("togglemenu; team free; wait 300; cg_thirdperson 1; cg_thirdpersonangle 0; wait 120; screenshot; wait 100; "
@@ -38,7 +40,8 @@ DEFAULT_TEST = ("togglemenu; team free; wait 300; cg_thirdperson 1; cg_thirdpers
 
 DEFAULT_OPTIONS = {"lighting": "devogi", "rays": 128, "shadow_size": 8192, "rebuild": False, "rebuild_collision": False,
                    "test": True, "test_cmds": DEFAULT_TEST, "package": True, "bsp_preset": "normal", "bsp_live": False,
-                   "ship_bsp": True, "spec": "low", "guess": False}
+                   "ship_bsp": True, "spec": "low", "guess": False,
+                   "blend_stages": ["cook", "blend_collision", "source_light"], "gi_mode": "bake", "tag": "mapforge"}
 
 
 class StepError(Exception):
@@ -343,6 +346,8 @@ class Runner:
             if k == from_step:
                 reset = True
             if reset or s["status"] not in ("done", "skipped"):
+                if reset:  # run over: a recipe stage starts again from its first command
+                    (j["result"].get("recipe_done") or {}).pop(k if k != "blend_collision" else "collision", None)
                 s.update(status="pending", msg="", progress=None)
         j["state"] = "queued"
         self.store.save(j)
@@ -928,8 +933,13 @@ def step_test(ctx):
                 "+set", "g_gametype", "0", "+set", "bot_minplayers", "0", "+set", "g_inactivity", "0", "+set", "net_port", "29191",
                 "+set", "logfile", "2", "+set", "com_maxfps", "60", "+set", "cg_thirdPersonAlpha", "1",
                 "+devmap", ctx.mapfile, "+exec", "mapforge_test.cfg"]
+        if ctx.job["kind"] == "blend":  # the map's own renderer settings (the Naboo cooked world: instancing, shadows, PBR)
+            args[-4:-4] = recipes.load(ctx.job["map"]["recipe"]).get("game_args") or []
         ctx.progress(0.2, "game running")
-        ctx.run(args, cwd=home, timeout=int(ctx.cfg.get("game_timeout") or 300), progress_re=False, ok_codes=None)
+        timeout = int(ctx.cfg.get("game_timeout") or 300)
+        if ctx.job["kind"] == "blend":  # big cooked worlds load for minutes
+            timeout = max(timeout, int(recipes.load(ctx.job["map"]["recipe"]).get("test_timeout") or 0))
+        ctx.run(args, cwd=home, timeout=timeout, progress_re=False, ok_codes=None)
     finally:
         if mine:
             _lock_remove(lock, mine)
@@ -990,6 +1000,18 @@ def _contact_sheet(ctx, files):
 def step_package(ctx):
     if not ctx.job["options"].get("package", True):
         return "skipped"
+    if ctx.job["kind"] == "blend":  # the map's own packer (Naboo: build_pk3.py, split under the engine's 2 GB zip limit)
+        out = ctx.p("pk3_dir") or os.path.join(WORK, "pk3")
+        os.makedirs(out, exist_ok=True)
+        t0 = now()
+        recipes.run_stage(ctx, "package", StepError)
+        made = [f for f in glob.glob(os.path.join(out, "*.pk3")) if os.path.getmtime(f) >= t0 - 1]
+        ctx.job["result"]["package"] = {"pk3": out, "files": len(made), "bytes": sum(os.path.getsize(f) for f in made),
+                                        "pk3s": [os.path.basename(f) for f in made]}
+        if not made:
+            raise StepError("the packer wrote no pk3 into %s" % out)
+        ctx.progress(1.0, ", ".join("%s (%.0f MB)" % (os.path.basename(f), os.path.getsize(f) / 1e6) for f in made))
+        return None
     g = ctx.game
     name = ctx.name
     mapfile = ctx.mapfile
@@ -1055,7 +1077,18 @@ def step_package(ctx):
     ctx.progress(1.0, "%d files, %.1f MB" % (len(files), size / 1e6))
 
 
-STEP_FUNCS = {"prebake": step_prebake, "source": step_source, "export": step_export, "collision": step_collision, "lighting": step_lighting,
+def _blend_stage(stage):
+    def f(ctx):
+        if stage not in (ctx.job["options"].get("blend_stages") or []):
+            ctx.log("stage not selected for this job")
+            return "skipped"
+        return recipes.run_stage(ctx, stage if stage != "blend_collision" else "collision", StepError)
+    return f
+
+
+STEP_FUNCS = {"blend_export": _blend_stage("blend_export"), "cook": _blend_stage("cook"),
+              "blend_collision": _blend_stage("blend_collision"), "source_light": _blend_stage("source_light"),
+              "prebake": step_prebake, "source": step_source, "export": step_export, "collision": step_collision, "lighting": step_lighting,
               "bsplight": step_bsplight, "test": step_test, "package": step_package}
 
 

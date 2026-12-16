@@ -22,6 +22,7 @@ FIELDS = {
     "devoq3map2": ("DevoQ3Map2 mapcompiler", "mapcompiler.exe from DevoQ3Map2 (DevoGI BSP lightmap bake, for BSP maps)."),
     "player_config": ("Player config (DevoGI prebake)", "The NicJK config whose r_devoGI_* settings the prebake uses, so the files match what the game expects. Empty: <GameData>/<mod>/<mod>.cfg."),
     "prebake_out": ("Prebake output folder", "Mod folder that gets maps/<map>_LO_GI.DAT. Empty: the test home's mod folder. Set it to your game's mod folder to bake for play."),
+    "blender": ("Blender", "blender.exe, for Blender map recipes whose project config does not name one."),
     "ja_basepath": ("Jedi Academy GameData", "fs_basepath: the GameData folder with base/."),
     "nicjk_build": ("NicJK build", "Folder with nicjk.x86_64.exe, its renderers and <mod>/ game DLLs. Copied into the test home."),
     "ja_home": ("Test home", "fs_homepath of the test game. Maps are written into <home>/<mod>/."),
@@ -46,6 +47,8 @@ DEFAULTS = {
     "devoq3map2": "",
     "player_config": "",
     "prebake_out": "",
+    "blender": "",
+    "blend_projects": {},
     "ja_basepath": "",
     "nicjk_build": "",
     "ja_home": "work/ja_home",
@@ -58,7 +61,7 @@ DEFAULTS = {
     "port": 8765,
 }
 
-PATH_KEYS = {"python", "wowexport_runtime", "staging_dir", "ja_map_tools", "devogi_tools", "devoq3map2", "ja_basepath",
+PATH_KEYS = {"blender", "python", "wowexport_runtime", "staging_dir", "ja_map_tools", "devogi_tools", "devoq3map2", "ja_basepath",
              "nicjk_build", "ja_home", "bench_lock", "pk3_dir"}
 
 

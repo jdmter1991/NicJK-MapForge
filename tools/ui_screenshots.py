@@ -99,6 +99,13 @@ def main():
             [...document.querySelectorAll('#pbList input[data-p]')].filter(i => /duel[1-3]$|ffa5$/.test(i.dataset.p)).forEach(i => i.click());""")
         time.sleep(1)
         pg.shot("prebake.png")
+        # the Blender map tab (Naboo Theed recipe) with the finished Naboo job selected
+        pg.js("document.querySelector('#newTabs button[data-tab=\"blend\"]').click()")
+        pg.wait("!!document.querySelector('#rcName option')", 30)
+        pg.js("const j = [...document.querySelectorAll('.job')].find(e => e.textContent.includes('Naboo')); j?.click(); j?.scrollIntoView()")
+        pg.wait("[...document.querySelectorAll('#dResults img')].every(i => i.complete)")
+        time.sleep(1)
+        pg.shot("blend.png")
     finally:
         try:  # close the whole headless browser (ending the launcher alone leaves it running on the port)
             v = json.loads(urllib.request.urlopen("http://127.0.0.1:%d/json/version" % PORT, timeout=3).read())
