@@ -283,20 +283,49 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, {"error": "%s: %s" % (type(e).__name__, e)})
 
 
+def open_window(url):
+    edge = [p for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe") if os.path.isfile(p)]
+    if edge:
+        prof = os.path.join(jobs.WORK, "edge_profile")
+        subprocess.Popen([edge[0], "--app=" + url, "--user-data-dir=" + prof, "--window-size=1500,960", "--no-first-run"])
+    else:
+        import webbrowser
+        webbrowser.open(url)
+
+
+def running_server(url):
+    """True when a MapForge server already answers at url."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url + "api/state", timeout=3) as r:
+            return r.status == 200 and b"jobs" in r.read(4096)
+    except Exception:
+        return False
+
+
+class _Server(ThreadingHTTPServer):
+    # on Windows SO_REUSEADDR lets a second server bind the same port; a second MapForge must fail instead
+    allow_reuse_address = False
+
+
 def main():
     global APP
-    APP = App()
     c = config.load()
     port = int(c.get("port") or 8765)
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = "http://127.0.0.1:%d/" % port
+    if running_server(url):
+        # MapForge is already running (it may have been started without a window): just open a window to it
+        print("NicJK MapForge is already running at %s: opening its window" % url, flush=True)
+        if "--no-window" not in sys.argv:
+            open_window(url)
+        return
+    APP = App()
+    try:
+        srv = _Server(("127.0.0.1", port), Handler)
+    except OSError as e:
+        print("cannot use port %d (%s): another program has it; change \"port\" in config.local.json" % (port, e), flush=True)
+        sys.exit(1)
     print("NicJK MapForge: %s  (close this window to quit)" % url, flush=True)
     if "--no-window" not in sys.argv:
-        edge = [p for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe") if os.path.isfile(p)]
-        if edge:
-            prof = os.path.join(jobs.WORK, "edge_profile")
-            subprocess.Popen([edge[0], "--app=" + url, "--user-data-dir=" + prof, "--window-size=1500,960", "--no-first-run"])
-        else:
-            import webbrowser
-            webbrowser.open(url)
+        open_window(url)
     srv.serve_forever()
