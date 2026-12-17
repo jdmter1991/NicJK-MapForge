@@ -919,7 +919,8 @@ def step_test(ctx):
         ctx.sleep(10)
     try:
         shots = os.path.join(home, mod, "screenshots")
-        shutil.rmtree(shots, ignore_errors=True)
+        # the player's own screenshots (/here marks and others) stay: only the files this run writes are collected
+        before = set(glob.glob(os.path.join(shots, "*")))
         qlog = os.path.join(home, mod, "qconsole.log")
         if os.path.exists(qlog):
             os.remove(qlog)
@@ -947,7 +948,8 @@ def step_test(ctx):
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     got = []
-    for i, s in enumerate(sorted(glob.glob(os.path.join(home, mod, "screenshots", "*"))), 1):
+    new = [s for s in glob.glob(os.path.join(home, mod, "screenshots", "*")) if s not in before]
+    for i, s in enumerate(sorted(new, key=os.path.getmtime), 1):
         d = os.path.join(out, "shot_%02d%s" % (i, os.path.splitext(s)[1].lower()))
         shutil.copy2(s, d)
         got.append(os.path.basename(d))
