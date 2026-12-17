@@ -19,6 +19,8 @@
   "blend_export": [
    {"note": "the scene's objects, materials, base-colour textures, collision triangles and spawn candidates of the region"},
    {"blender": ["export_region.py", "{config}", "{region}", "{export}", "dump", "collision", "textures", "spawns"]},
+   {"note": "closed reduced levels for the meshes config lod.remake names (palace backdrop towers, flower pots and similar props)"},
+   {"py": ["remake_lods.py", "{config}", "{export}/dump", "--config"]},
    {"blender": ["export_extras.py", "{config}", "{export}", "sky", "terrain", "water"]},
    {"blender": ["export_extras2.py", "{config}", "{export}", "detail", "far"]},
    {"blender": ["export_scatter.py", "{export}/dump/scatter"]},
