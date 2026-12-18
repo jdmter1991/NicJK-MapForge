@@ -147,6 +147,14 @@ doesn't wait. **Guess missing lights** (off by default, as in DevoJK's tool) is 
   **Run from this step** re-runs from any step (for example the lighting after a new bake tool, or only the test).
 - **↑ ↓ ×**: reorder or remove a job (its logs; the map files stay).
 
+### Quake 1 maps
+
+The **Quake 1** tab converts Quake 1 maps (BSP29, BSP2, 2PSB, from paks, pk3s or loose files) into Jedi Academy /
+NicJK maps: editable `.map` source recovered from the BSP, compiled with the map compiler, in two material profiles
+(Classic Quake and nQuake HD), with JA entities, NicJK bot routes for multiplayer maps, a game test with a bot match,
+and a pk3. Scan finds every map in the Quake install; tick maps or whole campaigns and build them as queue jobs.
+Details: [docs/quake1.md](docs/quake1.md); single-player campaign status: [docs/quake1_campaigns.md](docs/quake1_campaigns.md).
+
 ### Shared machines
 
 The game test follows the `bench.lock` convention: it waits while the lock file has lines from anyone else or while
@@ -163,6 +171,7 @@ mapforge/                 server (standard library only)
   cdp.py                  DevTools client for wow.export
   procs.py                process trees, suspend / resume (Windows)
   config.py               settings
+  quake/                  Quake 1 importer: paks, BSP reader, brush recovery, materials, entities, bot routes, build, game test
 ui/                       the interface (HTML / CSS / JS, no build step)
 wowexport_scripts/        JavaScript run inside wow.export: status, data source, map and tile lists, export
 vendor/ja_map/            collision BSP writer + player starts (snapshot, GPL-2.0)

@@ -26,6 +26,7 @@
 			<button data-tab="list">Batch list</button>
 			<button data-tab="bsp">BSP map</button>
 			<button data-tab="prebake">DevoGI prebake</button>
+			<button data-tab="quake">Quake 1</button>
 		</div>
 		<div class="panel" data-panel="wow">
 			<div class="row"><input id="mapSearch" placeholder="Search WoW maps (name, folder or id)..." autocomplete="off"><button id="mapsLoad" class="small">Load list</button></div>
@@ -89,6 +90,21 @@
 				<label class="check"><input type="checkbox" id="pbSleep"> go to sleep after the bake is finished</label>
 			</div>
 			<div class="row end"><button id="pbStop" class="danger">Stop</button><button id="pbGo" class="primary">Prebake</button></div>
+		</div>
+		<div class="panel hidden" data-panel="quake">
+			<p class="muted">Quake 1 maps for Jedi Academy / NicJK: every map MapForge found in the Quake install (and in folders you add), by campaign. Tick maps (or a whole campaign), choose the material profile, <b>Build</b>: each map is imported (brushes, textures, entities), compiled with the map compiler, gets NicJK bot routes when it is a multiplayer map, is tested in the game and packed as a pk3. The Quake install is only read.</p>
+			<div id="qInfo" class="muted"></div>
+			<div class="row tight"><input id="qFilter" placeholder="Filter maps (name, title, type)..." autocomplete="off"><button id="qScan" class="small">Scan Quake</button><button id="qAddBtn" class="small">Add maps...</button></div>
+			<div class="row tight"><label class="check"><input type="checkbox" id="qOrig"> show original copies of rerelease maps</label><label class="check"><input type="checkbox" id="qModels"> show item models and test maps</label></div>
+			<div class="row tight"><button id="qNone" class="small">None</button><span id="qCount" class="muted"></span></div>
+			<div id="qList" class="maplist tall"><div class="hint">loading...</div></div>
+			<div class="grid2">
+				<label>Material profile<select id="qProfile"><option value="classic">Classic Quake</option><option value="nquake">nQuake HD</option><option value="both" selected>Both (two packages)</option></select></label>
+				<label>Lighting<select id="qLight"><option value="fast" selected>fast</option><option value="full">full (bounce, AO)</option></select></label>
+				<label class="check"><input type="checkbox" id="qTest" checked> game test (screenshots, bot match)</label>
+				<label>Bots in the test match<input id="qBots" type="number" value="6"></label>
+			</div>
+			<div class="row end"><button id="qOpenPk3" class="small">Open output folder</button><button id="qReport" class="small">Report</button><button id="qGo" class="primary">Build</button></div>
 		</div>
 		<details id="opts" open>
 			<summary>Steps and options</summary>

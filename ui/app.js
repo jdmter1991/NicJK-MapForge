@@ -18,10 +18,11 @@ let selJob = null, selStep = null, logOffset = 0, logKey = '';
 $$('#newTabs button').forEach((b) => b.onclick = () => {
 	$$('#newTabs button').forEach((x) => x.classList.toggle('on', x === b));
 	$$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== b.dataset.tab));
-	const own = b.dataset.tab === 'prebake' || b.dataset.tab === 'blend';
+	const own = b.dataset.tab === 'prebake' || b.dataset.tab === 'blend' || b.dataset.tab === 'quake';
 	$('#opts').classList.toggle('hidden', own); $('#addBtn').parentElement.classList.toggle('hidden', own);
 	if (b.dataset.tab === 'prebake' && !PB) loadPrebake();
 	if (b.dataset.tab === 'blend' && !RC) loadRecipes();
+	if (b.dataset.tab === 'quake' && !QK) loadQuake();
 });
 const tab = () => $('#newTabs button.on').dataset.tab;
 
@@ -336,4 +337,61 @@ $('#rcGo').onclick = async () => {
 		toast('added ' + $('#rcName').selectedOptions[0].textContent);
 		refresh();
 	} catch (e) { toast(e.message, 6000); }
+};
+
+
+// ---------------------------------------------------------------- Quake 1 library
+let QK = null; const QSEL = new Set(); const QOPEN = new Set();
+const QORDER = ['custom', 'base', 'hipnotic', 'rogue', 'dotp', 'dotm', 'dawn', 'ctf', 'qw', 'arena', 'fortress', 'prox'];
+async function loadQuake() {
+	$('#qList').innerHTML = '<div class="hint">loading the inventory...</div>';
+	try { QK = await api('/api/quake/inventory'); } catch (e) { $('#qList').innerHTML = `<div class="hint">${esc(e.message)}</div>`; return; }
+	const n = Object.keys(QK.maps).length;
+	$('#qInfo').textContent = n ? `${n} maps in ${QK.quake_root} (scanned ${QK.scanned})` : 'No inventory yet: Scan Quake.';
+	drawQuake();
+}
+function qStatus(m) {
+	const st = m.status || {}; const c = st.compiled || {};
+	const prof = ['classic', 'nquake'].filter((p) => c[p]).map((p) => p === 'classic' ? 'C' : 'HD');
+	const pk = Object.keys(st.packaged || {}).length;
+	return prof.length ? `${prof.join('+')} built${pk ? ', pk3' : ''}` : (st.converted && Object.keys(st.converted).length ? 'converted' : '');
+}
+function qVisible() {
+	const q = $('#qFilter').value.trim().toLowerCase(), orig = $('#qOrig').checked, all = $('#qModels').checked;
+	return Object.entries(QK.maps).filter(([k, m]) => (orig || !m.superseded_by) && (all || !['bmodel', 'test'].includes(m.type))
+		&& (!q || k.toLowerCase().includes(q) || (m.message || '').toLowerCase().includes(q) || m.type === q || m.ja_name.includes(q)));
+}
+function drawQuake() {
+	if (!QK) return;
+	const groups = {};
+	for (const [k, m] of qVisible()) (groups[m.campaign] ||= { name: m.campaign_name, maps: [] }).maps.push([k, m]);
+	const keys = Object.keys(groups).sort((a, b) => (QORDER.indexOf(a) + 99 * (QORDER.indexOf(a) < 0)) - (QORDER.indexOf(b) + 99 * (QORDER.indexOf(b) < 0)));
+	$('#qList').innerHTML = keys.map((g) => {
+		const ms = groups[g].maps; const nsel = ms.filter(([k]) => QSEL.has(k)).length; const open = QOPEN.has(g) || $('#qFilter').value.trim();
+		const types = {}; ms.forEach(([, m]) => types[m.type] = (types[m.type] || 0) + 1);
+		return `<label class="pb" data-group="${g}"><input type="checkbox" ${nsel === ms.length ? 'checked' : ''} data-gsel="${g}"><span class="p"><b>${esc(groups[g].name)}</b> <span class="muted">${ms.length} maps: ${Object.entries(types).map(([t, n]) => n + ' ' + t).join(', ')}</span></span><span class="st" data-gopen="${g}" style="cursor:pointer">${open ? '&#9662;' : '&#9656;'} ${nsel ? nsel + ' ticked' : ''}</span></label>`
+			+ (open ? ms.map(([k, m]) => `<label class="pb" style="padding-left:28px"><input type="checkbox" data-k="${esc(k)}" ${QSEL.has(k) ? 'checked' : ''}><span class="p">${esc(m.ja_name)} <span class="muted">${esc(m.map)} &middot; ${esc(m.type)} &middot; ${esc(m.variant)}${m.message ? ' &middot; ' + esc(m.message.slice(0, 40)) : ''}</span></span><span class="st ${qStatus(m) ? 'ok' : ''}">${esc(qStatus(m))}</span></label>`).join('') : '');
+	}).join('') || '<div class="hint">no maps</div>';
+	$('#qCount').textContent = QSEL.size ? QSEL.size + ' maps ticked' : '';
+}
+$('#qList').onclick = (e) => { const o = e.target.closest('[data-gopen]'); if (o) { e.preventDefault(); const g = o.dataset.gopen; QOPEN.has(g) ? QOPEN.delete(g) : QOPEN.add(g); drawQuake(); } };
+$('#qList').onchange = (e) => {
+	const t = e.target;
+	if (t.dataset.gsel) { const ms = qVisible().filter(([, m]) => m.campaign === t.dataset.gsel); ms.forEach(([k]) => t.checked ? QSEL.add(k) : QSEL.delete(k)); }
+	else if (t.dataset.k) t.checked ? QSEL.add(t.dataset.k) : QSEL.delete(t.dataset.k);
+	drawQuake();
+};
+['#qFilter', '#qOrig', '#qModels'].forEach((s) => $(s).addEventListener(s === '#qFilter' ? 'input' : 'change', drawQuake));
+$('#qNone').onclick = () => { QSEL.clear(); drawQuake(); };
+$('#qScan').onclick = async () => { toast('scanning the Quake install (about a minute)...', 60000); try { const r = await api('/api/quake/scan', {}); toast(`${r.maps} maps found in ${r.seconds} s`); await loadQuake(); } catch (e) { toast(e.message); } };
+$('#qAddBtn').onclick = async () => { const p = prompt('A Quake 1 .bsp, .pak, .pk3 or a folder with maps:'); if (!p) return; try { const r = await api('/api/quake/add', { path: p }); toast(`${r.maps} maps in the inventory`); await loadQuake(); } catch (e) { toast(e.message); } };
+$('#qOpenPk3').onclick = () => api('/api/quake/open', { what: 'pk3' }).catch((e) => toast(e.message));
+$('#qReport').onclick = () => api('/api/quake/open', { what: 'reports' }).catch((e) => toast(e.message));
+$('#qGo').onclick = async () => {
+	if (!QSEL.size) return toast('tick maps or a campaign first');
+	const order = Object.keys(QK.maps).filter((k) => QSEL.has(k));
+	try {
+		const r = await api('/api/quake/build', { items: order, profile: $('#qProfile').value, options: { test: $('#qTest').checked, q_light: $('#qLight').value, q_bots: +$('#qBots').value } });
+		toast(`${r.added} jobs added to the queue`); refresh();
+	} catch (e) { toast(e.message); }
 };

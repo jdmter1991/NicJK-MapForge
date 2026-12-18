@@ -121,6 +121,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not full.startswith(os.path.normpath(base)):
                     return self._send(403, {"error": "no"})
                 return self._file(full)
+            if p == "/api/quake/inventory":
+                from .quake import inventory as qinv
+                if not os.path.exists(qinv.DB):
+                    return self._send(200, {"maps": {}, "quake_root": qinv.DEFAULT_ROOT, "scanned": None})
+                return self._send(200, qinv.load())
+            if p == "/api/quake/report":
+                from .quake import build as qb, inventory as qinv
+                b = qb.Build(q["item"], q.get("profile", "classic"))
+                return self._send(200, b.report())
             if p == "/api/recipes":
                 c = config.load()
                 out = []
@@ -228,6 +237,42 @@ class Handler(BaseHTTPRequestHandler):
                 if act == "open":
                     os.startfile(s.dir(jid))
                     return self._send(200, {"msg": "opened"})
+            if p == "/api/quake/scan":
+                from .quake import inventory as qinv
+                root = (b.get("root") or "").strip().strip('"') or None
+                db = qinv.scan(root or (qinv.load()["quake_root"] if os.path.exists(qinv.DB) else qinv.DEFAULT_ROOT))
+                return self._send(200, {"maps": len(db["maps"]), "seconds": db["seconds"]})
+            if p == "/api/quake/add":
+                from .quake import inventory as qinv
+                path = b["path"].strip().strip('"')
+                if not os.path.exists(path):
+                    return self._send(400, {"error": "no such file or folder: " + path})
+                db = qinv.load()
+                db.setdefault("extra_sources", []).append(os.path.abspath(path))
+                qinv.save(db)
+                db = qinv.scan(db["quake_root"])
+                return self._send(200, {"maps": len(db["maps"])})
+            if p == "/api/quake/build":
+                # one job per map and profile, in the order given (a campaign, a selection or the whole library)
+                from .quake import inventory as qinv, build as qb
+                db = qinv.load()
+                made = []
+                profiles = {"both": ["classic", "nquake"]}.get(b.get("profile"), [b.get("profile") or "classic"])
+                for key in b.get("items") or []:
+                    it = db["maps"][key]
+                    for prof in profiles:
+                        name, _ = qb.names_for(it, prof)
+                        m = {"item": key, "profile": prof, "name": name, "type": it["type"],
+                             "title": "%s (%s) - %s" % (name, prof, it.get("message") or it["map"])}
+                        made.append(s.add("quake", m, b.get("options")))
+                r.wake.set()
+                return self._send(200, {"added": len(made)})
+            if p == "/api/quake/open":
+                from .quake import build as qb
+                d = os.path.join(qb.ROOT, "work", "quake", b.get("what") or "pk3")
+                os.makedirs(d, exist_ok=True)
+                os.startfile(d)
+                return self._send(200, {"msg": "opened"})
             if p == "/api/prebake":
                 # one job per map, in the order given; they run one after another
                 made = []

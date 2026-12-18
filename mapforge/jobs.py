@@ -29,10 +29,13 @@ JOBS = os.path.join(WORK, "jobs")
 STEPS = {"wow": ["source", "export", "collision", "lighting", "test", "package"],
          "bsp": ["bsplight", "test", "package"],
          "prebake": ["prebake"],
-         "blend": ["blend_export", "cook", "blend_collision", "source_light", "test", "package"]}
+         "blend": ["blend_export", "cook", "blend_collision", "source_light", "test", "package"],
+         "quake": ["q_convert", "q_compile", "q_routes", "q_test", "q_package"]}
 LABELS = {"prebake": "DevoGI prebake", "blend_export": "Blender export", "cook": "Cook (tworld + textures)",
           "blend_collision": "Collision, routes, spawns", "source_light": "Source lighting bake", "source": "wow.export + WoW data", "export": "Export (tiles -> tworld)", "collision": "Collision BSP + player starts",
-          "lighting": "Lighting bake", "bsplight": "DevoGI lightmap bake", "test": "Game test", "package": "Package pk3"}
+          "lighting": "Lighting bake", "bsplight": "DevoGI lightmap bake", "test": "Game test", "package": "Package pk3",
+          "q_convert": "Quake import (brushes, materials, entities)", "q_compile": "Compile (q3map2 bsp, vis, light)",
+          "q_routes": "NicJK bot routes", "q_test": "Game test (screenshots, bots)", "q_package": "Package pk3"}
 
 DEFAULT_TEST = ("togglemenu; team free; wait 300; cg_thirdperson 1; cg_thirdpersonangle 0; wait 120; screenshot; wait 100; "
                 "cg_thirdpersonangle 180; wait 60; screenshot; wait 100; cg_thirdperson 0; noclip; wait 30; +moveup; wait 120; "
@@ -40,7 +43,7 @@ DEFAULT_TEST = ("togglemenu; team free; wait 300; cg_thirdperson 1; cg_thirdpers
 
 DEFAULT_OPTIONS = {"lighting": "devogi", "rays": 128, "shadow_size": 8192, "rebuild": False, "rebuild_collision": False,
                    "test": True, "test_cmds": DEFAULT_TEST, "package": True, "bsp_preset": "normal", "bsp_live": False,
-                   "ship_bsp": True, "spec": "low", "guess": False,
+                   "ship_bsp": True, "spec": "low", "guess": False, "q_light": "fast", "q_bots": 6,
                    "blend_stages": ["cook", "blend_collision", "source_light"], "gi_mode": "bake", "tag": "mapforge"}
 
 
@@ -1103,7 +1106,36 @@ def _blend_stage(stage):
     return f
 
 
-STEP_FUNCS = {"blend_export": _blend_stage("blend_export"), "cook": _blend_stage("cook"),
+# --- Quake 1 maps (mapforge/quake): each step is the build module's own step, run as a process so its log streams
+def _quake(step):
+    def f(ctx):
+        m = ctx.job["map"]
+        py = ctx.p("python") or "python"
+        args = [py, "-u", "-m", "mapforge.quake.build", m["item"], "--profile", m["profile"], "--steps", step]
+        if step == "compile":
+            args += ["--light", ctx.job["options"].get("q_light") or "fast"]
+        if step == "routes" and m.get("type") not in ("dm", "mp", "ctf"):
+            ctx.log("a %s map gets no multiplayer bot routes" % m.get("type"))
+            return "skipped"
+        ctx.run(args, cwd=ROOT)
+    return f
+
+
+def step_q_test(ctx):
+    if not ctx.job["options"].get("test"):
+        return "skipped"
+    m = ctx.job["map"]
+    py = ctx.p("python") or "python"
+    ctx.run([py, "-u", "-m", "mapforge.quake.build", m["item"], "--profile", m["profile"], "--steps", "package"], cwd=ROOT)
+    pk3 = os.path.join(WORK, "quake", "pk3", m["name"] + ".pk3")
+    bots = int(ctx.job["options"].get("q_bots") or 0) if m.get("type") in ("dm", "mp", "ctf") else 0
+    ctx.progress(None, "waiting for the bench / running the game")
+    ctx.run([py, "-u", "-m", "mapforge.quake.gametest", pk3, "--maps", m["name"], "--bots", str(bots)], cwd=ROOT, timeout=1800)
+
+
+STEP_FUNCS = {"q_convert": _quake("convert"), "q_compile": _quake("compile"), "q_routes": _quake("routes"),
+              "q_test": step_q_test, "q_package": _quake("package"),
+              "blend_export": _blend_stage("blend_export"), "cook": _blend_stage("cook"),
               "blend_collision": _blend_stage("blend_collision"), "source_light": _blend_stage("source_light"),
               "prebake": step_prebake, "source": step_source, "export": step_export, "collision": step_collision, "lighting": step_lighting,
               "bsplight": step_bsplight, "test": step_test, "package": step_package}
