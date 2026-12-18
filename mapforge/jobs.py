@@ -106,7 +106,22 @@ class Store:
                 tmp = os.path.join(self.dir(j["id"]), "job.json.tmp")
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(j, f, indent=1)
-                os.replace(tmp, os.path.join(self.dir(j["id"]), "job.json"))
+                dst = os.path.join(self.dir(j["id"]), "job.json")
+                # Windows refuses the rename while another program (a
+                # watcher, an editor, antivirus) has job.json open: retry,
+                # and never let a status save end a long job.
+                for attempt in range(20):
+                    try:
+                        os.replace(tmp, dst)
+                        break
+                    except PermissionError:
+                        time.sleep(0.25)
+                else:
+                    try:
+                        with open(dst, "w", encoding="utf-8") as f:
+                            json.dump(j, f, indent=1)
+                    except OSError:
+                        pass
             with open(os.path.join(WORK, "queue.json"), "w", encoding="utf-8") as f:
                 json.dump({"order": self.order, "running": self.queue_running}, f, indent=1)
 
