@@ -49,6 +49,7 @@
    {"py": ["write_collision_bsp.py", "{export}", "{map}"]},
    {"py": ["make_bot_routes.py", "{export}", "{map}", "{export}/botroutes/{map}.wnt", "400"]},
    {"py": ["centre_spawns.py", "{export}", "{map}", "{export}/objects.json", "{export}/botroutes/{map}.wnt"]},
+   {"py": ["add_palace_spawns.py", "{export}", "{map}", "16"]},
    {"py": ["write_collision_bsp.py", "{export}", "{map}"]},
    {"copy": ["{q3base}/maps/{map}_own.bsp", "{game}/maps/{map}.bsp"]},
    {"copy_opt": ["{q3base}/maps/{map}.tcol", "{game}/maps/{map}.tcol"]},
