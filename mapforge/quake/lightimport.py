@@ -97,6 +97,39 @@ class QuakeLight:
         return c * self.scale
 
 
+def _sample_styles(self, f, P):
+    """[(style, RGB 0..255 at P)] for every light style of face f; [] if Quake left the face unlit"""
+    if self.ext[f] is None:
+        return None
+    if self.lo[f] < 0 or self.styles[f][0] == 255:
+        return []
+    smin, tmin, sw, th = self.ext[f]
+    v = self.b.texinfo_vecs[int(self.b.face_texinfo[f])]
+    s = (P @ v[0][:3] + v[0][3]) / 16.0 - smin
+    t = (P @ v[1][:3] + v[1][3]) / 16.0 - tmin
+    s = np.clip(s, 0, sw - 1); t = np.clip(t, 0, th - 1)
+    s0 = np.floor(s).astype(int); t0 = np.floor(t).astype(int)
+    s1 = np.minimum(s0 + 1, sw - 1); t1 = np.minimum(t0 + 1, th - 1)
+    fs = (s - s0)[:, None]; ft = (t - t0)[:, None]
+    n = sw * th
+    out = []
+    for k in range(4):
+        st = int(self.styles[f][k])
+        if st == 255:
+            break
+        o = self.lo[f] + k * n
+        if self.lit is not None:
+            m = self.lit[o * 3:o * 3 + n * 3].reshape(th, sw, 3).astype(np.float64)
+        else:
+            m = np.repeat(self.light[o:o + n].reshape(th, sw, 1).astype(np.float64), 3, axis=2)
+        c = (m[t0, s0] * (1 - fs) * (1 - ft) + m[t0, s1] * fs * (1 - ft) + m[t1, s0] * (1 - fs) * ft + m[t1, s1] * fs * ft)
+        out.append((st, c * self.scale))
+    return out
+
+
+QuakeLight.sample_styles = _sample_styles
+
+
 def bspx_lump(data, name):
     """a lump of the BSPX extension block that follows the standard lumps, or None"""
     if data[:4] in (b'BSP2', b'2PSB'):
@@ -213,22 +246,27 @@ def _tri(t):
         return None
     G = G[sel].astype(int); L = np.stack([l0[sel], l1[sel], l2[sel]], 1)
     P = L @ X
-    col = np.full((len(P), 3), np.nan)
+    got = np.zeros(len(P), bool)
+    cols = {}                                # light style -> RGB per luxel (0 where the face lacks the style)
     for tol in (0.6, 8.0):                  # inside a face first; then a face a few units away (seams, edges)
         for f, poly, fn in faces:
-            todo = np.isnan(col[:, 0])
+            todo = ~got
             if not todo.any():
                 break
             ins = todo & inside_convex(P, poly, fn, tol=tol)
             if ins.any():
-                c = QL.sample(f, P[ins])
-                if c is not None:
-                    col[ins] = c
-    got = ~np.isnan(col[:, 0])
+                ss = QL.sample_styles(f, P[ins])
+                if ss is None:
+                    continue
+                for st, c in ss:
+                    if st not in cols:
+                        cols[st] = np.zeros((len(P), 3))
+                    cols[st][ins] = c
+                got |= ins
     inner_all = L.min(1) > -1e-6
     inner = got & inner_all
     holes = G[inner_all & ~got]
-    return G[got], col[got], inner[got], holes
+    return G[got], {st: c[got] for st, c in cols.items()}, inner[got], holes
 
 
 def _surfaces(ids):
@@ -243,6 +281,123 @@ def _surfaces(ids):
             if r is not None and (len(r[0]) or len(r[3])):
                 out.append((si, int(s['lmnum'][0])) + r)
     return out
+
+
+# lightmaps hold half of Quake's light; the shaders double it again after the texture (textures.DOUBLE_STAGE), so
+# the light reaches 4 x the texture before it clips, as Quake's bright light styles need
+LIGHTMAP_SCALE = 0.5
+
+
+def write_style_slots(bspf, extra, slots, npages, W, H):
+    """Append the style pages to the BSP's lightmap lump and give the surfaces their style slots: slot k of a
+    surface uses its extra page (k, first-slot page) at the same luxel place, so its vertices' slot-k lightmap
+    coordinates are the slot-0 ones."""
+    if not extra:
+        return 0
+    d = open(bspf, 'rb').read()
+    lumps = [list(struct.unpack_from('<ii', d, 8 + 8 * i)) for i in range(18)]
+    data = [bytearray(d[o:o + n]) for o, n in lumps]
+    assert W == 128 and H == 128, 'internal lightmap pages are 128 x 128'
+    keys = sorted(extra)
+    index = {key: npages + i for i, key in enumerate(keys)}
+    for key in keys:
+        data[14] += np.clip(np.round(extra[key][0]), 0, 255).astype(np.uint8).tobytes()
+    vt, idx, su = read_surfaces(bspf)
+    SURF, VERT = 148, vt.dtype.itemsize
+    lm_off = vt.dtype.fields['lm'][1]
+    n = 0
+    for si, sts in slots.items():
+        if not sts:
+            continue
+        s = su[si]; lm0 = int(s['lmnum'][0]); base = si * SURF
+        for k, st in enumerate(sts, 1):
+            if (k, lm0) not in index:
+                continue
+            data[13][base + 28 + k] = st                                       # lightmapStyles[k]
+            struct.pack_into('<i', data[13], base + 36 + 4 * k, index[(k, lm0)])  # lightmapNum[k]
+            struct.pack_into('<i', data[13], base + 52 + 4 * k, int(s['lmx'][0]))
+            struct.pack_into('<i', data[13], base + 68 + 4 * k, int(s['lmy'][0]))
+            for v in range(int(s['fv']), int(s['fv']) + int(s['nv'])):
+                struct.pack_into('<2f', data[10], v * VERT + lm_off + 8 * k, *vt['lm'][v, 0])
+        n += 1
+    out = bytearray(d[:8]) + bytearray(8 * 18)
+    for i in range(18):
+        while len(out) % 4:
+            out.append(0)
+        struct.pack_into('<ii', out, 8 + 8 * i, len(out), len(data[i]))
+        out += data[i]
+    open(bspf, 'wb').write(bytes(out))
+    return n
+
+
+VERTEX_LIGHT_RANGE = 6.0      # vertex colour 255 = 6 x the texture (Quake's summed light reaches ~5x); see convert.translucent
+
+
+def vertex_light(bsp, lit, bspf, scale=1.0):
+    """Quake's light at the vertices of the see-through brush entity surfaces (shaders <name>_aNN_m<model>, drawn
+    without a lightmap): written into the BSP vertex colours, which their shader stages use (rgbGen exactVertex)."""
+    import re
+    d = bytearray(open(bspf, 'rb').read())
+    lumps = [struct.unpack_from('<ii', d, 8 + 8 * i) for i in range(18)]
+    o, n = lumps[1]
+    shaders = [bytes(d[o + i * 72:o + i * 72 + 64]).split(b'\0')[0].decode('latin-1') for i in range(n // 72)]
+    want = {}
+    for i, sname in enumerate(shaders):
+        m = re.search(r'_a\d\d_m(\d+)$', sname)
+        if m:
+            want[i] = int(m.group(1))
+    if not want:
+        return 0
+    vt, idx, su = read_surfaces(bspf)
+    vo = lumps[10][0]; vsize = vt.dtype.itemsize; coff = vt.dtype.fields['c'][1]
+    ql = QuakeLight(bsp, lit, scale)
+    byplane = face_finder(bsp)
+    faces_of = {}
+    for mi in set(want.values()):
+        m = bsp.models[mi]; lo, hi = m['firstface'], m['firstface'] + m['numfaces']
+        faces_of[mi] = [(f, poly, fn, float(fn @ poly[0])) for lst in byplane.values() for f, poly, fn in lst if lo <= f < hi]
+    from . import lightstyles
+    so = lumps[13][0]
+    done = 0
+    for si, s in enumerate(su):
+        mi = want.get(int(s['shader']))
+        if mi is None:
+            continue
+        per_vert = []
+        for k in range(int(s['fv']), int(s['fv']) + int(s['nv'])):
+            P = vt['xyz'][k].astype(np.float64); nrm = vt['n'][k].astype(np.float64)
+            best = None; bd = 1e9
+            for f, poly, fn, fd in faces_of[mi]:
+                if fn @ nrm < 0.99 or abs(fn @ P - fd) > 1.5:
+                    continue
+                if inside_convex(P[None], poly, fn, tol=1.0)[0]:
+                    best = f; break
+                dd = np.linalg.norm(poly.mean(axis=0) - P)
+                if dd < bd:
+                    bd = dd; best = f
+            ss = ql.sample_styles(best, P[None]) if best is not None else None
+            per_vert.append({st: c[0] for st, c in (ss or [])} if ss is not None else {0: np.full(3, 128.0)})
+        # the surface's styles: 0 first, then its three strongest others (JA animates vertex colour sets by
+        # vertexStyles, the same way as lightmap slots)
+        energy = {}
+        for pv in per_vert:
+            for st, c in pv.items():
+                if st != 0:
+                    energy[st] = energy.get(st, 0.0) + float(c.sum())
+        styles = [0] + [st for st, e in sorted(energy.items(), key=lambda x: -x[1]) if e > 0][:3]
+        for slot, st in enumerate(styles):
+            d[so + si * 148 + 32 + slot] = st
+        for slot in range(len(styles), 4):
+            d[so + si * 148 + 32 + slot] = 255
+        for vi, pv in enumerate(per_vert):
+            k = int(s['fv']) + vi
+            for slot, st in enumerate(styles):
+                L = pv.get(st, np.zeros(3)) * lightstyles.headroom(st)
+                c = np.clip(L / 128.0 / VERTEX_LIGHT_RANGE, 0, 1) * 255
+                struct.pack_into('4B', d, vo + k * vsize + coff + 4 * slot, int(round(c[0])), int(round(c[1])), int(round(c[2])), 255)
+            done += 1
+    open(bspf, 'wb').write(bytes(d))
+    return done
 
 
 def main():
@@ -282,15 +437,26 @@ def main():
         for c in chunks:
             results += _surfaces(c)
     results.sort(key=lambda r: r[0])
-    done = 0
-    holes = [np.zeros((H, W), bool) for _ in pages]
-    for si, lm, G, col, inner, hl in results:
-        if len(hl):
-            holes[lm][hl[:, 1], hl[:, 0]] = True
-    for si, lm, G, col, inner, hl in results:
-        img = imgs[lm]; fl = filled[lm]
-        if not len(G):
-            continue
+    from . import lightstyles
+    # each surface keeps Quake's style 0 in its first lightmap slot and its three strongest other styles in the
+    # other slots; those live on extra pages, at the same place as the first slot's luxels
+    energy = {}
+    for si, lm, G, cols, inner, hl in results:
+        e = energy.setdefault(si, {})
+        for st, c in cols.items():
+            if st != 0:
+                e[st] = e.get(st, 0.0) + float(c.sum())
+    slots = {si: [st for st, v in sorted(e.items(), key=lambda x: -x[1]) if v > 0][:3] for si, e in energy.items()}
+    extra = {}                                  # (slot, base page) -> (image, filled)
+
+    def page(k, lm):
+        if k == 0:
+            return imgs[lm], filled[lm]
+        if (k, lm) not in extra:
+            extra[(k, lm)] = (np.zeros((H, W, 3)), np.zeros((H, W), bool))
+        return extra[(k, lm)]
+
+    def fill(img, fl, G, col, inner):
         # luxels inside a triangle always take the value; padding luxels only where nothing else wrote one
         pad = G[~inner]; padc = col[~inner]
         keep = ~fl[pad[:, 1], pad[:, 0]]
@@ -299,11 +465,26 @@ def main():
         gi = G[inner]
         img[gi[:, 1], gi[:, 0]] = np.clip(col[inner], 0, 255)
         fl[gi[:, 1], gi[:, 0]] = True
+
+    done = 0
+    holes = {}
+    for si, lm, G, cols, inner, hl in results:
+        if len(hl):
+            for k in range(1 + len(slots.get(si, []))):
+                page(k, lm)
+                holes.setdefault((k, lm), np.zeros((H, W), bool))[hl[:, 1], hl[:, 0]] = True
+        if not len(G):
+            continue
+        zero = np.zeros((len(G), 3))
+        fill(*page(0, lm), G, cols.get(0, zero) * LIGHTMAP_SCALE, inner)
+        for k, st in enumerate(slots.get(si, []), 1):
+            fill(*page(k, lm), G, cols.get(st, zero) * (lightstyles.headroom(st) * LIGHTMAP_SCALE), inner)
         done += len(G)
     # luxels of a surface with no Quake face under them (seams between faces): the average of filled neighbours,
     # grown a few steps; never left with the compiler's own light
     left = 0
-    for img, fl, hl in zip(imgs, filled, holes):
+    for key, hl in holes.items():
+        img, fl = page(*key)
         need = hl & ~fl
         for _ in range(6):
             if not need.any():
@@ -315,10 +496,20 @@ def main():
             grow = need & (cnt > 0)
             img[grow] = acc[grow] / cnt[grow][:, None]
             fl |= grow; need &= ~grow
-        left += int(need.sum())
+        if key[0] == 0:
+            left += int(need.sum())
+    for img, fl in zip(imgs, filled):
+        img[~fl] *= LIGHTMAP_SCALE           # the compiler's own light where no Quake face lies, on the same scale
     for p, img in zip(pages, imgs):
         Image.fromarray(img[::-1].astype(np.uint8), 'RGB').save(p)
     r = subprocess.run([exe, '-import'] + base + [bspf], cwd=os.path.dirname(exe), capture_output=True, text=True, errors='replace')
+    n_styled = write_style_slots(bspf, extra, slots, len(pages), W, H)
+    if n_styled:
+        log('light styles: %d surfaces with animated light, %d extra lightmap pages' % (n_styled, len(extra)))
+    lit = GameFS(inv.sources_for(b.qroot, b.it)).read('maps/%s.lit' % b.it['map']) if b.bsp else None
+    nv = vertex_light(b.bsp, lit, bspf, a.scale) if b.bsp else 0
+    if nv:
+        log('Quake light at %d vertices of see-through brush entities' % nv)
     rep = b.report()
     lit_kind = 'coloured' if (b.bsp and QuakeLight(b.bsp, GameFS(inv.sources_for(b.qroot, b.it)).read('maps/%s.lit' % b.it['map'])).lit is not None) else 'white'
     rep['quake_lightmaps'] = {'luxels': done, 'scale': a.scale, 'pages': len(pages), 'light': lit_kind, 'import_exit': r.returncode}

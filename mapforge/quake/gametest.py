@@ -72,6 +72,10 @@ def sync_engine(src):
         a, b = os.path.join(src, sub, f), os.path.join(HOME, sub, f)
         if os.path.isfile(a) and (not os.path.isfile(b) or os.path.getsize(a) != os.path.getsize(b) or os.path.getmtime(a) > os.path.getmtime(b) + 1):
             shutil.copy2(a, b)
+    # test home only: a locally built game module to try before its CI build reaches Steam
+    for env, name in (('MAPFORGE_CGAME', 'cgamex86_64.dll'), ('MAPFORGE_GAME', 'jampgamex86_64.dll')):
+        if os.environ.get(env) and os.path.isfile(os.environ[env]):
+            shutil.copy2(os.environ[env], os.path.join(HOME, 'nicjk', name))
 
 
 def views_for(mapname):

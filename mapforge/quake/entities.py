@@ -261,7 +261,16 @@ class EntityConverter:
                 pass
         if 'target' in e:
             k['target'] = e['target']
-        # no 'style': the light stays steady (the lightmaps carry Quake's own light, all styles at full strength)
+        # light styles: the lightmaps carry each Quake style in its own slot (lightimport), animated by the style
+        # patterns in worldspawn (ls_N keys, convert.light_styles). A Quake light with a targetname is switchable
+        # (Quake QuakeC: style 32+, on = 'm', off = 'a'); JA's light entity does the same with a targetname
+        # (on = 'z', off = 'a'), START_OFF is spawnflag 1 in Quake and 4 in JA.
+        st = int(_f(e, 'style', 0))
+        if e.get('targetname') and st >= 32:
+            k['targetname'] = e['targetname']
+            k['style'] = str(st)
+            if int(_f(e, 'spawnflags', 0)) & 1:
+                k['spawnflags'] = str(int(k.get('spawnflags', '0')) | 4)
         if 'angle' in e and 'target' not in e and _f(e, 'angle', 0) != 0 and 'mangle' in e:
             pass
         return k

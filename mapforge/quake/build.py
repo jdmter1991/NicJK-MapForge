@@ -124,6 +124,8 @@ def make_pk3(stage, out_pk3, exclude_ext=('.map', '.prt', '.srf', '.log', '.json
             for f in sorted(files):
                 if f.lower().endswith(exclude_ext) or f.lower() == 'shaderlist.txt':     # compiler-only list
                     continue
+                if f.lower().startswith('lightmap_') and f.lower().endswith('.tga'):        # -export/-import pages
+                    continue
                 full = os.path.join(root, f)
                 z.write(full, os.path.relpath(full, stage).replace('\\', '/')); n += 1
     os.replace(tmp, out_pk3)

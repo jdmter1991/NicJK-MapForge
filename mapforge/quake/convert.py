@@ -345,6 +345,52 @@ class MapConverter:
         self.stats['face_brushes'] = n_made
         return out
 
+    def glow_overlays(self, models):
+        """Glowing (luma) faces behind a see-through brush entity: vkQuake draws in high range, so a glowing logo
+        behind a 30% curtain stays fully bright. In JA the curtain would dim it; the glow is added once more after
+        the curtain by a glow-only face half a unit in front of the original face."""
+        if not self.model_alpha:
+            return []
+        b = self.bsp; texs = b.textures; out = []
+        boxes = [(b.models[mi]['mins'] - 32, b.models[mi]['maxs'] + 32) for mi in self.model_alpha]
+        for mi in models:
+            m = b.models[mi]
+            for f in range(m['firstface'], m['firstface'] + m['numfaces']):
+                w = b.face_polys[f]
+                if len(w) < 3 or not any(((w >= lo) & (w <= hi)).all(axis=1).any() for lo, hi in boxes):
+                    continue
+                tix, vecs = self.face_tex(f); tex = texs[tix]
+                sh = self.mat.add(tex, texs)
+                src = self.mat.shaders.get(sh, '')
+                if '_luma' not in src:
+                    continue
+                img = 'textures/%s/%s_luma' % (self.pack, safe_name(tex['name']))
+                name = sh + '_glowover'
+                self.nonsolid_shaders[name] = ('%s\n{\n\tqer_editorimage %s\n\tsurfaceparm nonsolid\n\tsurfaceparm trans\n'
+                                               '\tsurfaceparm nolightmap\n\tsurfaceparm nomarks\n\tsort additive\n\t{\n\t\tmap %s\n'
+                                               '\t\tblendFunc GL_ONE GL_ONE\n\t}\n}\n') % (name, img, img)
+                pn = b.plane_n[int(b.face_plane[f])] * (1 if b.face_side[f] == 0 else -1)
+                pd = b.plane_d[int(b.face_plane[f])] * (1 if b.face_side[f] == 0 else -1)
+                wc = orient_ccw(w, pn) + pn * 0.5; pd2 = pd + 0.5
+                skip = self.mat.add({'name': 'skip', 'w': 64, 'h': 64, 'pixels': None}, texs)
+                # texture matrix of the face moved half a unit along its normal: same s,t at the moved points
+                planes = [(pn, pd2, name, texmat(pn, pd2, vecs, max(tex['w'], 1), max(tex['h'], 1))), (-pn, -(pd2 - 0.5), skip, None)]
+                for i in range(len(wc)):
+                    e = wc[(i + 1) % len(wc)] - wc[i]; en = np.cross(e, pn); ln_ = np.linalg.norm(en)
+                    if ln_ < 1e-6:
+                        continue
+                    en /= ln_; planes.append((en, en @ wc[i], skip, None))
+                c = wc.mean(axis=0); sides = []
+                for n_, d_, shn, tm in planes:
+                    pts = plane_points(n_, d_, c); tm = tm or ([1 / 64, 0, 0], [0, 1 / 64, 0])
+                    sides.append('( %s ) ( %s ) ( %s ) ( ( %s ) ( %s ) ) %s %d 0 0' % (
+                        ' '.join(fmt(x) for x in pts[0]), ' '.join(fmt(x) for x in pts[1]), ' '.join(fmt(x) for x in pts[2]),
+                        ' '.join('%.9g' % x for x in tm[0]), ' '.join('%.9g' % x for x in tm[1]), shn[len('textures/'):], 134217728))
+                if len(sides) >= 4:
+                    out.append('{\nbrushDef\n{\n' + '\n'.join(sides) + '\n}\n}\n')
+        self.stats['glow_overlays'] = len(out)
+        return out
+
     def nonsolid(self, shader, tex):
         """non-solid copy of a shader (same stages: animation, glow, liquids stay as they are)"""
         ns = shader + '_ns'
@@ -357,8 +403,9 @@ class MapConverter:
                 self.nonsolid_shaders[ns] = ns + '\n' + body
             else:
                 img = 'textures/%s/%s' % (self.pack, safe_name(tex['name']))
+                from .textures import DOUBLE_STAGE
                 self.nonsolid_shaders[ns] = ('%s\n{\n\tqer_editorimage %s\n\tsurfaceparm nonsolid\n\t{\n\t\tmap $lightmap\n\t}\n'
-                                             '\t{\n\t\tmap %s\n\t\tblendFunc %s\n\t}\n}\n') % (ns, img, img, self.mat.blend)
+                                             '\t{\n\t\tmap %s\n\t\tblendFunc %s\n\t}\n%s}\n') % (ns, img, img, self.mat.blend, DOUBLE_STAGE)
         return ns
 
     def _model_light(self, mi, tname):
@@ -416,7 +463,7 @@ class MapConverter:
         out_st = []
         for st in stages:
             txt = ' '.join(st)
-            if '$lightmap' in txt:
+            if '$lightmap' in txt or 'GL_DST_COLOR GL_ONE' in txt:     # lightmap and its doubling stage
                 continue
             keep = [x for x in st if not x.lower().startswith(('blendfunc', 'rgbgen', 'alphagen', 'depthwrite'))]
             bf = next((x for x in st if x.lower().startswith('blendfunc')), '')
@@ -427,12 +474,16 @@ class MapConverter:
                 keep += ['blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA', 'rgbGen const ( %.3f %.3f %.3f )' % tuple(col),
                          'alphaGen const %.3f' % a]
             else:
-                keep += ['blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA', 'rgbGen const ( %.3f %.3f %.3f )' % tuple(col),
-                         'alphaGen const %.3f' % a]
+                # Quake's light per vertex (lightimport writes it into the vertex colours, 255 = 2 x the texture):
+                # alpha x texture x light over what is behind, in two passes so the light can reach 2 x
+                keep += ['blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA', 'rgbGen exactVertex', 'alphaGen const %.3f' % a]
             out_st.append(keep)
-            if 'GL_ONE GL_ONE' not in bf and over.max() > 0.01:
+            if 'GL_ONE GL_ONE' not in bf and not any(x.lower().startswith('alphafunc') for x in st):
+                # vertex colour 255 = VERTEX_LIGHT_RANGE (6) x the texture: the first pass gives 1 share, five
+                # additive passes the other five (Quake's summed light is not clipped at 2x in vkQuake)
                 base = [x for x in keep if not x.lower().startswith(('blendfunc', 'rgbgen', 'alphagen', 'alphafunc'))]
-                out_st.append(base + ['blendFunc GL_ONE GL_ONE', 'rgbGen const ( %.3f %.3f %.3f )' % tuple(over)])
+                for _ in range(5):
+                    out_st.append(base + ['blendFunc GL_SRC_ALPHA GL_ONE', 'rgbGen exactVertex', 'alphaGen const %.3f' % a])
         if not out_st:
             img = 'textures/%s/%s' % (self.pack, safe_name(tex['name']))
             out_st = [['map ' + img, 'blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA',
@@ -459,11 +510,18 @@ class MapConverter:
         others = [x for x in ents_out if x[0]['classname'] != 'worldspawn']
         wk = dict(world[0]) if world else {'classname': 'worldspawn'}
         wk.pop('_q1_wad', None)
+        # Quake light styles the faces use: their JA patterns (lightstyles.py); lightimport fills the style slots
+        from .lightimport import QuakeLight
+        from . import lightstyles
+        used = set(int(x) for x in np.unique(QuakeLight(b).styles) if x != 255)
+        wk.update(lightstyles.worldspawn_keys(used))
+        self.stats['light_styles'] = sorted(used)
         lines.append('// entity 0\n{\n' + ''.join('"%s" "%s"\n' % (k, v) for k, v in wk.items()))
         wb = self.brushes_of(0, 'world')
         for mi, mode in world_extra:
             wb += self.brushes_of(mi, mode)
         wb += self.face_brushes([0] + [mi for mi, _ in world_extra])
+        wb += self.glow_overlays([0] + [mi for mi, _ in world_extra])
         for i, br in enumerate(wb):
             lines.append('// brush %d\n' % i + br)
         lines.append('}\n')

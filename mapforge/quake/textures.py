@@ -122,7 +122,7 @@ def _save(img, path):
 class MaterialBuilder:
     """writes the images of one package and returns the shader text; `report` lists every texture's source"""
 
-    def __init__(self, pack, profile, out_dir, palette, hd=None, mapname='', water_alpha=1.0, quake_light=True, steady_lights=True):
+    def __init__(self, pack, profile, out_dir, palette, hd=None, mapname='', water_alpha=1.0, quake_light=True, steady_lights=False):
         self.pack = pack
         self.profile = profile
         self.out = out_dir
@@ -204,26 +204,38 @@ class MaterialBuilder:
             k = 'plain'
         if k == 'anim':
             frames = self._anim_frames(name, all_textures)
+            lumas = [has_luma]
             for f in frames[1:]:
-                if f['name'] not in self.done:
-                    fb = safe_name(f['name'])
-                    hit = self.hd.find(self.mapname, f['name']) if (self.hd and self.profile == 'nquake') else None
-                    if hit:
-                        im = self.hd.read_image(hit); _save(im.convert('RGB'), self._img_path(fb + '.tga'))
-                    elif f['pixels'] is not None:
-                        self._write_classic(f, fb)
+                fb = safe_name(f['name'])
+                hit = self.hd.find(self.mapname, f['name']) if (self.hd and self.profile == 'nquake') else None
+                fl_ = False
+                if hit:
+                    im = self.hd.read_image(hit); _save(im.convert('RGB'), self._img_path(fb + '.tga'))
+                    lh = self.hd.find_luma(self.mapname, f['name'])
+                    if lh:
+                        _save(self.hd.read_image(lh).convert('RGB'), self._img_path(fb + '_luma.tga')); fl_ = True
+                elif f['pixels'] is not None:
+                    fl_ = self._write_classic(f, fb)
+                lumas.append(fl_)
             fl = ' '.join('textures/%s/%s' % (self.pack, safe_name(f['name'])) for f in frames)
-            self.shaders[sn] = ANIM_SHADER % {'name': sn, 'img': img, 'frames': fl, 'blend': self.blend}
+            self.shaders[sn] = ANIM_SHADER % {'double': DOUBLE_STAGE, 'double_eq': DOUBLE_STAGE_EQ, 'name': sn, 'img': img, 'frames': fl, 'blend': self.blend}
+            if any(lumas):
+                # the glowing (fullbright) pixels animate with the frames, as in Quake
+                for f, has in zip(frames, lumas):
+                    if not has:
+                        _save(Image.new('RGB', (8, 8)), self._img_path(safe_name(f['name']) + '_luma.tga'))
+                ll = ' '.join('textures/%s/%s_luma' % (self.pack, safe_name(f['name'])) for f in frames)
+                self.shaders[sn] = self.shaders[sn].rstrip()[:-1] + '\t{\n\t\tanimMap 5 %s\n\t\tblendFunc GL_ONE GL_ONE\n\t}\n}\n' % ll
         elif k in ('water', 'slime', 'lava', 'teleport'):
             self.shaders[sn] = liquid_shader(sn, img, k, self.water_alpha)
         elif k == 'sky':
             self.shaders[sn] = SKY_SHADER % {'name': sn, 'img': img}
         elif k == 'fence':
-            self.shaders[sn] = FENCE_SHADER % {'name': sn, 'img': img, 'blend': self.blend}
+            self.shaders[sn] = FENCE_SHADER % {'double': DOUBLE_STAGE, 'double_eq': DOUBLE_STAGE_EQ, 'name': sn, 'img': img, 'blend': self.blend}
         elif has_luma:
-            self.shaders[sn] = LUMA_SHADER % {'name': sn, 'img': img, 'blend': self.blend}
+            self.shaders[sn] = LUMA_SHADER % {'double': DOUBLE_STAGE, 'double_eq': DOUBLE_STAGE_EQ, 'name': sn, 'img': img, 'blend': self.blend}
         else:
-            self.shaders[sn] = PLAIN_SHADER % {'name': sn, 'img': img, 'blend': self.blend}
+            self.shaders[sn] = PLAIN_SHADER % {'double': DOUBLE_STAGE, 'double_eq': DOUBLE_STAGE_EQ, 'name': sn, 'img': img, 'blend': self.blend}
         return sn
 
     def _anim_frames(self, name, all_textures):
@@ -367,12 +379,17 @@ LUMA_SHADER = """%(name)s
 		map %(img)s
 		blendFunc %(blend)s
 	}
-	{
+%(double)s	{
 		map %(img)s_luma
 		blendFunc GL_ONE GL_ONE
 	}
 }
 """
+
+# lightmaps are stored at half (lightimport LIGHTMAP_SCALE): this stage doubles what the lightmap x texture
+# stage drew, so light can reach 4 x the texture before it clips (Quake's bright light styles go above 2 x)
+DOUBLE_STAGE = '\t{\n\t\tmap $whiteimage\n\t\tblendFunc GL_DST_COLOR GL_ONE\n\t}\n'
+DOUBLE_STAGE_EQ = '\t{\n\t\tmap $whiteimage\n\t\tblendFunc GL_DST_COLOR GL_ONE\n\t\tdepthFunc equal\n\t}\n'
 
 ANIM_SHADER = """%(name)s
 {
@@ -384,7 +401,7 @@ ANIM_SHADER = """%(name)s
 		animMap 5 %(frames)s
 		blendFunc %(blend)s
 	}
-}
+%(double)s}
 """
 
 FENCE_SHADER = """%(name)s
@@ -403,7 +420,7 @@ FENCE_SHADER = """%(name)s
 		blendFunc GL_DST_COLOR GL_SRC_COLOR
 		depthFunc equal
 	}
-}
+%(double_eq)s}
 """
 
 PLAIN_SHADER = """%(name)s
@@ -416,7 +433,7 @@ PLAIN_SHADER = """%(name)s
 		map %(img)s
 		blendFunc %(blend)s
 	}
-}
+%(double)s}
 """
 
 SKY_SHADER = """%(name)s
