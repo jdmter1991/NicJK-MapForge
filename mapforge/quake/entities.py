@@ -54,6 +54,17 @@ SP_ONLY_PREFIX = ('monster_', 'item_key', 'item_sigil', 'trigger_changelevel', '
 STATIC_BRUSH = ('func_wall', 'func_episodegate', 'func_bossgate', 'func_detail', 'func_detail_wall', 'func_group')
 NONSOLID_BRUSH = ('func_illusionary', 'func_detail_illusionary')
 
+# id1 QuakeC mover sounds by the "sounds" key: (move loop, stop) for doors and plats, the press sound for buttons,
+# (activate, move loop, stop) for secret doors. Quake's move sounds have loop markers and loop while moving.
+DOOR_SOUNDS = {1: ('doors/doormv1.wav', 'doors/drclos4.wav'), 2: ('doors/hydro1.wav', 'doors/hydro2.wav'),
+               3: ('doors/stndr1.wav', 'doors/stndr2.wav'), 4: ('doors/ddoor1.wav', 'doors/ddoor2.wav')}
+PLAT_SOUNDS = {0: ('plats/plat1.wav', 'plats/plat2.wav'), 1: ('plats/plat1.wav', 'plats/plat2.wav'),
+               2: ('plats/medplat1.wav', 'plats/medplat2.wav')}
+BUTTON_SOUNDS = {0: 'buttons/airbut1.wav', 1: 'buttons/switch21.wav', 2: 'buttons/switch02.wav', 3: 'buttons/switch04.wav'}
+SECRET_SOUNDS = {1: ('doors/latch2.wav', 'doors/winch2.wav', 'doors/drclos4.wav'),
+                 2: ('doors/airdoor1.wav', 'doors/airdoor2.wav', 'doors/airdoor2.wav'),
+                 3: ('doors/basesec1.wav', 'doors/basesec2.wav', 'doors/basesec2.wav')}
+
 KEEP = {'func_door', 'func_button', 'func_plat', 'func_train', 'trigger_multiple', 'trigger_once', 'trigger_hurt',
         'trigger_teleport', 'path_corner', 'info_player_deathmatch', 'info_player_start'}
 
@@ -139,7 +150,12 @@ class EntityConverter:
             out.append((k2, None, None)); self.note(cls, 'info_player_intermission')
             return out
         if cls == 'info_teleport_destination':
-            k2 = {'classname': 'misc_teleporter_dest', 'origin': e.get('origin', '0 0 0')}
+            # QuakeC info_teleport_destination: origin + 27 up (the player's origin lands there)
+            try:
+                ox, oy, oz = [float(x) for x in e.get('origin', '0 0 0').split()[:3]]
+            except ValueError:
+                ox = oy = oz = 0.0
+            k2 = {'classname': 'misc_teleporter_dest', 'origin': '%g %g %g' % (ox, oy, oz + 27)}
             for kk in ('targetname', 'angle', 'mangle'):
                 if kk in e: k2['angle' if kk == 'mangle' else kk] = e[kk] if kk != 'mangle' else e[kk].split()[1]
             out.append((k2, None, None)); self.note(cls, 'misc_teleporter_dest')
@@ -178,28 +194,40 @@ class EntityConverter:
             self.note(cls, 'trigger_push (linear)')
             return out
         if cls == 'func_door_secret' and mi is not None:
-            k2 = {'classname': 'func_door', 'angle': e.get('angle', '0'), 'speed': e.get('speed', '50'),
-                  'wait': e.get('wait', '5'), 'lip': '-8'}
-            if 'targetname' in e:
-                k2['targetname'] = e['targetname']
-            else:
-                k2['health'] = '1'
-            out.append((k2, mi, 'entity')); self.note(cls, 'func_door (shootable/targeted, moves along angle)')
+            # NicJK has Quake's secret door (g_mover.c SP_func_door_secret): sideways, then back, wait, return
+            k2 = {'classname': 'func_door_secret', 'angle': e.get('angle', '0'), 'wait': e.get('wait', '5'),
+                  'spawnflags': str(int(_f(e, 'spawnflags', 0)) & 31)}
+            for kk in ('targetname', 'target', 'killtarget', 't_width', 't_length', 'dmg'):
+                if kk in e:
+                    k2[kk] = e[kk]
+            snd = SECRET_SOUNDS.get(int(_f(e, 'sounds', 3)) or 3)
+            if snd:
+                for key, path in zip(('snd_use', 'snd_loop', 'snd_stop'), snd):
+                    k2[key] = self._snd(path)
+            out.append((k2, mi, 'entity')); self.note(cls, 'func_door_secret (NicJK)')
             return out
         if cls in ('func_door', 'func_button', 'func_plat', 'func_train') and mi is not None:
             k2 = dict(k)
             sf = int(_f(e, 'spawnflags', 0))
+            snd_set = int(_f(e, 'sounds', 0))
             if cls == 'func_door':
                 k2.setdefault('speed', '100'); k2.setdefault('wait', '3'); k2.setdefault('lip', '8')
                 k2['spawnflags'] = str(sf & 1)            # START_OPEN only; key and link flags have no MP meaning
+                k2['_q1_link'] = '0' if sf & 4 else '1'     # DOOR_DONT_LINK; touching doors are teamed (convert.py)
                 for kk in ('sounds', 'message'):
                     k2.pop(kk, None)
+                if snd_set in DOOR_SOUNDS:
+                    k2['snd_loop'], k2['snd_stop'] = (self._snd(x) for x in DOOR_SOUNDS[snd_set])
             elif cls == 'func_button':
                 k2.setdefault('speed', '40'); k2.setdefault('wait', '1'); k2.setdefault('lip', '4')
                 k2.pop('sounds', None)
+                k2['snd_start'] = self._snd(BUTTON_SOUNDS.get(snd_set, BUTTON_SOUNDS[0]))
             elif cls == 'func_plat':
                 k2.setdefault('speed', '150')
                 k2.pop('sounds', None)
+                k2['q1plat'] = '1'          # NicJK: Quake plat (3 s at the top; a targeted plat starts at the top)
+                if snd_set in PLAT_SOUNDS:
+                    k2['snd_loop'], k2['snd_stop'] = (self._snd(x) for x in PLAT_SOUNDS[snd_set])
             elif cls == 'func_train':
                 k2.setdefault('speed', '100')
                 lo, _ = model_bounds(mi)
@@ -241,6 +269,11 @@ class EntityConverter:
             return out
         self.note(cls, 'dropped', 'no JA multiplayer equivalent')
         return out
+
+    def _snd(self, path):
+        """a Quake sound (path under sound/) shipped in the package under sound/q1/"""
+        self.sounds.add('sound/' + path)
+        return self.sound_prefix + path
 
     def _light(self, e):
         k = {'classname': 'light', 'origin': e.get('origin', '0 0 0')}

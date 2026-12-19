@@ -505,6 +505,35 @@ class MapConverter:
                     world_extra.append((mi, mode))
                 else:
                     ents_out.append((keys, mi, mode))
+        # Quake links touching doors (LinkDoors): they open and close as one and share one trigger field.
+        # JA does that for doors with the same "team" key.
+        doors = [(i, x) for i, x in enumerate(ents_out) if x[0].get('classname') == 'func_door' and x[1] is not None]
+        boxes = {i: self.model_bounds(x[1]) for i, x in doors}
+        parent = {i: i for i, _ in doors}
+
+        def root(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]; i = parent[i]
+            return i
+        for a, xa in doors:
+            for c_, xc in doors:
+                if c_ <= a or xa[0].get('_q1_link') == '0' or xc[0].get('_q1_link') == '0':
+                    continue
+                (la, ha), (lc, hc) = boxes[a], boxes[c_]
+                if all(la[k] - 1 <= hc[k] + 1 and lc[k] - 1 <= ha[k] + 1 for k in range(3)):   # Quake absmin/absmax: +-1
+                    parent[root(a)] = root(c_)
+        groups = {}
+        for i, _ in doors:
+            groups.setdefault(root(i), []).append(i)
+        n_team = 0
+        for members in groups.values():
+            if len(members) > 1:
+                n_team += 1
+                for i in members:
+                    ents_out[i][0]['team'] = 'q1door%d' % n_team
+        for _, x in doors:
+            x[0].pop('_q1_link', None)
+        self.stats['door_teams'] = n_team
         lines = []
         world = next((x for x in ents_out if x[0]['classname'] == 'worldspawn'), None)
         others = [x for x in ents_out if x[0]['classname'] != 'worldspawn']
