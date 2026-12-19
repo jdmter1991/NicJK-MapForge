@@ -45,7 +45,9 @@ DEFAULT_TEST = ("togglemenu; team free; wait 300; cg_thirdperson 1; cg_thirdpers
 # 0ea001e43). The real weather is looked up for a fixed place, never the machine's own (no IP geolocation in tests).
 WOW_TEST_ARGS = ["+set", "r_tworld", "1", "+set", "r_tworldWoWLight", "1", "+set", "r_tworldShadows", "1",
                  "+set", "r_tworldWoWGI", "1", "+set", "r_tworldWoWWeather", "1", "+set", "g_wowLocation", "51.5,-0.13",
-                 "+set", "cg_m2fxMapDistance", "4096"]
+                 "+set", "cg_m2fxMapDistance", "4096",
+                 # tests run without MSAA (the player's config has 8x, too much for the test machine's GPU); defaults untouched
+                 "+set", "r_ext_multisample", "0"]
 
 DEFAULT_OPTIONS = {"lighting": "devogi", "rays": 128, "shadow_size": 8192, "rebuild": False, "rebuild_collision": False,
                    "test": True, "test_cmds": DEFAULT_TEST, "package": True, "bsp_preset": "normal", "bsp_live": False,
