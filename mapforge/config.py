@@ -33,6 +33,7 @@ FIELDS = {
     "lock_tag": ("Lock tag", "The tag of this tool's line in bench.lock."),
     "game_timeout": ("Game test timeout (s)", "The test game is ended after this many seconds."),
     "pk3_dir": ("pk3 output folder", "Packaged maps go here."),
+    "pk3_dir_wow": ("WoW map pk3 install folder", "Optional: a finished WoW map's pk3 (its game test passed) is also copied here, e.g. your game's base folder; only while no game runs. Empty: not installed."),
     "port": ("UI port", "The local port of this tool's interface (restart to apply)."),
 }
 
@@ -60,11 +61,12 @@ DEFAULTS = {
     "lock_tag": "mapforge",
     "game_timeout": 300,
     "pk3_dir": "work/pk3",
+    "pk3_dir_wow": "",
     "port": 8765,
 }
 
 PATH_KEYS = {"blender", "python", "wowexport_runtime", "staging_dir", "ja_map_tools", "devogi_tools", "devoq3map2", "ja_basepath",
-             "nicjk_build", "nicjk_build_wow", "ja_home", "bench_lock", "pk3_dir"}
+             "nicjk_build", "nicjk_build_wow", "ja_home", "bench_lock", "pk3_dir", "pk3_dir_wow"}
 
 
 def _read(path):

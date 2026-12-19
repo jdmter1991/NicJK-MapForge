@@ -1130,7 +1130,24 @@ def step_package(ctx):
     size = os.path.getsize(pk3)
     ctx.log("%s: %d files, %.1f MB" % (pk3, len(files), size / 1e6))
     ctx.job["result"]["package"] = {"pk3": pk3, "files": len(files), "bytes": size}
-    ctx.progress(1.0, "%d files, %.1f MB" % (len(files), size / 1e6))
+    inst = ctx.p("pk3_dir_wow") if ctx.job["kind"] == "wow" else ""
+    if inst:
+        # straight into the game (Settings: WoW map pk3 install folder), only while no game runs: a running game
+        # holds its pk3s open, and a pk3 must never change under it
+        t0 = now()
+        while True:
+            busy = procs.by_name_prefix("nicjk") + procs.by_name_prefix("jamp")
+            if not busy:
+                break
+            ctx.progress(None, "waiting to install (%d s): a game is running (%s)" % (now() - t0, ", ".join(n for _, n in busy)[:120]))
+            ctx.sleep(15)
+        os.makedirs(inst, exist_ok=True)
+        dst = os.path.join(inst, os.path.basename(pk3))
+        shutil.copy2(pk3, dst + ".tmp")
+        os.replace(dst + ".tmp", dst)
+        ctx.log("installed: " + dst)
+        ctx.job["result"]["package"]["installed"] = dst
+    ctx.progress(1.0, "%d files, %.1f MB%s" % (len(files), size / 1e6, ", installed" if inst else ""))
 
 
 def _blend_stage(stage):
