@@ -30,11 +30,11 @@ STEPS = {"wow": ["source", "export", "collision", "lighting", "test", "package"]
          "bsp": ["bsplight", "test", "package"],
          "prebake": ["prebake"],
          "blend": ["blend_export", "cook", "blend_collision", "source_light", "test", "package"],
-         "quake": ["q_convert", "q_compile", "q_routes", "q_test", "q_package"]}
+         "quake": ["q_convert", "q_compile", "q_lightmaps", "q_routes", "q_test", "q_package"]}
 LABELS = {"prebake": "DevoGI prebake", "blend_export": "Blender export", "cook": "Cook (tworld + textures)",
           "blend_collision": "Collision, routes, spawns", "source_light": "Source lighting bake", "source": "wow.export + WoW data", "export": "Export (tiles -> tworld)", "collision": "Collision BSP + player starts",
           "lighting": "Lighting bake", "bsplight": "DevoGI lightmap bake", "test": "Game test", "package": "Package pk3",
-          "q_convert": "Quake import (brushes, materials, entities)", "q_compile": "Compile (q3map2 bsp, vis, light)",
+          "q_convert": "Quake import (brushes, materials, entities)", "q_compile": "Compile (q3map2 bsp, vis, light)", "q_lightmaps": "Quake's own baked light",
           "q_routes": "NicJK bot routes", "q_test": "Game test (screenshots, bots)", "q_package": "Package pk3"}
 
 DEFAULT_TEST = ("togglemenu; team free; wait 300; cg_thirdperson 1; cg_thirdpersonangle 0; wait 120; screenshot; wait 100; "
@@ -1167,7 +1167,7 @@ def step_q_test(ctx):
     ctx.run([py, "-u", "-m", "mapforge.quake.gametest", pk3, "--maps", m["name"], "--bots", str(bots)], cwd=ROOT, timeout=1800)
 
 
-STEP_FUNCS = {"q_convert": _quake("convert"), "q_compile": _quake("compile"), "q_routes": _quake("routes"),
+STEP_FUNCS = {"q_convert": _quake("convert"), "q_compile": _quake("compile"), "q_lightmaps": _quake("lightmaps"), "q_routes": _quake("routes"),
               "q_test": step_q_test, "q_package": _quake("package"),
               "blend_export": _blend_stage("blend_export"), "cook": _blend_stage("cook"),
               "blend_collision": _blend_stage("blend_collision"), "source_light": _blend_stage("source_light"),

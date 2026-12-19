@@ -35,11 +35,18 @@ def rp(p):
 def compile_map(cfg, stage, mapname, light='fast'):
     exe = rp(cfg.get('devoq3map2', 'work/bin/mapcompiler.exe'))
     mp = os.path.join(stage, 'maps', mapname + '.map')
-    base = ['-game', 'ja', '-fs_basepath', os.path.dirname(stage), '-fs_game', os.path.basename(stage), '-fs_nohomepath']
+    thr = os.environ.get('MAPFORGE_THREADS')
+    base = (['-threads', thr] if thr else []) + ['-game', 'ja', '-fs_basepath', os.path.dirname(stage), '-fs_game', os.path.basename(stage), '-fs_nohomepath']
     steps = [['-bsp', '-meta', '-patchmeta', '-samplesize', '16'],
              ['-vis', '-saveprt'] + (['-fast'] if light == 'fast' else []),
-             ['-light', '-fast', '-patchshadows', '-samples', '2', '-bounce', '1', '-dirty', '-gamma', '1.6'] if light == 'full'
-             else ['-light', '-fast', '-patchshadows', '-gamma', '1.6']]
+             ['-light', '-fast', '-patchshadows', '-samples', '2', '-bounce', '1', '-dirty', '-gamma', '1.6', '-nocollapse', '-nostyles'] if light == 'full'
+             else ['-light', '-fast', '-patchshadows', '-gamma', '1.6', '-nocollapse', '-nostyles']]
+    # the compiler reads shader definitions (nodraw, nonsolid, trans, liquids, sky ...) only from the files that
+    # shaders/shaderlist.txt names; without it every surface is plain solid and drawn
+    sdir = os.path.join(stage, 'shaders')
+    if os.path.isdir(sdir):
+        names = sorted(f[:-7] for f in os.listdir(sdir) if f.endswith('.shader'))
+        open(os.path.join(sdir, 'shaderlist.txt'), 'w', newline='\n').write(''.join(n + '\n' for n in names))
     logs = []
     for st in steps:
         cmd = [exe, st[0]] + base + st[1:] + [mp]
@@ -115,7 +122,7 @@ def make_pk3(stage, out_pk3, exclude_ext=('.map', '.prt', '.srf', '.log', '.json
     with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
         for root, _, files in os.walk(stage):
             for f in sorted(files):
-                if f.lower().endswith(exclude_ext):
+                if f.lower().endswith(exclude_ext) or f.lower() == 'shaderlist.txt':     # compiler-only list
                     continue
                 full = os.path.join(root, f)
                 z.write(full, os.path.relpath(full, stage).replace('\\', '/')); n += 1
@@ -209,6 +216,16 @@ class Build:
         self.status(compiled={self.profile: ok})
         return ok
 
+    def step_lightmaps(self):
+        """Quake's own baked light (and coloured light) into the compiled lightmaps"""
+        r = subprocess.run([sys.executable, '-u', '-m', 'mapforge.quake.lightimport', self.item_id, '--profile', self.profile],
+                           cwd=ROOT, capture_output=True, text=True, errors='replace')
+        print(r.stdout[-2000:], r.stderr[-2000:])
+        if r.returncode != 0:
+            raise RuntimeError('lightmap transfer failed')
+        self.status(lightmaps={self.profile: 'Quake baked light'})
+        return True
+
     def step_routes(self):
         if self.it['type'] not in ('dm', 'mp', 'ctf'):
             log('no bot routes for a %s map' % self.it['type'])
@@ -247,6 +264,7 @@ def build(item_id, profile, pack=None, name=None, skip_compile=False, light='fas
     b.step_convert()
     if not skip_compile:
         b.step_compile(light)
+        b.step_lightmaps()
     if routes:
         b.step_routes()
     if not skip_compile:

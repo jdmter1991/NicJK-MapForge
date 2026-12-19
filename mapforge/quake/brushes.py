@@ -71,6 +71,10 @@ class Polytope:
         """(back part with outward face key/n/d, front part with outward face key'/-n/-d); either may be None"""
         back, front = [], []
         for f in self.faces:
+            # a face lying on the splitting plane is replaced by the new cap (no duplicate coplanar sides)
+            dd = f[3] @ n - d
+            if (np.abs(dd) <= EPS).all() and abs(abs(f[1] @ n) - 1.0) < 1e-6:
+                continue
             b = _clip(f[3], n, d, True)
             if b is not None:
                 back.append((f[0], f[1], f[2], b))
@@ -79,6 +83,8 @@ class Polytope:
                 front.append((f[0], f[1], f[2], fr))
         cap = base_winding(n, d, 1e5)
         for f in self.faces:
+            if abs(abs(f[1] @ n) - 1.0) < 1e-6 and abs(f[2] - (d if f[1] @ n > 0 else -d)) < EPS:
+                continue
             cap = _clip(cap, f[1], f[2], True)
             if cap is None:
                 break

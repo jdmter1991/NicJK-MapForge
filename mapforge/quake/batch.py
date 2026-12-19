@@ -11,12 +11,15 @@ def main():
     ap.add_argument('--profile', default='classic')
     ap.add_argument('--campaign')
     ap.add_argument('--all', action='store_true')
+    ap.add_argument('--types', help='comma list of map types, e.g. dm,mp,ctf')
     a = ap.parse_args()
     out = os.path.join(ROOT, 'work', 'quake', 'reports', 'batch_%s_%s.json' % (a.steps.replace(',', '+'), a.profile))
     res = json.load(open(out)) if os.path.exists(out) else {}
     db = inv.load()
     keys = [k for k, m in sorted(db['maps'].items()) if not m.get('superseded_by') and m['type'] not in ('bmodel', 'test')
-            and 'error' not in m and (not a.campaign or m['campaign'] == a.campaign)]
+            and 'error' not in m and (not a.campaign or m['campaign'] == a.campaign)
+            and (not a.types or m['type'] in a.types.split(','))]
+    keys.sort(key=lambda k: (db['maps'][k]['campaign'] != 'custom', k))     # custom maps (ninpib) first
     for i, k in enumerate(keys, 1):
         if not a.all and res.get(k, {}).get('ok'):
             continue

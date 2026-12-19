@@ -122,7 +122,7 @@ def _save(img, path):
 class MaterialBuilder:
     """writes the images of one package and returns the shader text; `report` lists every texture's source"""
 
-    def __init__(self, pack, profile, out_dir, palette, hd=None, mapname='', water_alpha=1.0):
+    def __init__(self, pack, profile, out_dir, palette, hd=None, mapname='', water_alpha=1.0, quake_light=True, steady_lights=True):
         self.pack = pack
         self.profile = profile
         self.out = out_dir
@@ -130,9 +130,13 @@ class MaterialBuilder:
         self.hd = hd
         self.mapname = mapname
         self.water_alpha = water_alpha
+        self.steady_lights = steady_lights
         self.done = {}
         self.report = []
         self.shaders = {}
+        # Quake lightmaps (lightimport.py): 128 means the texture as it is, so the texture is drawn twice as bright over
+        # the lightmap (GL_DST_COLOR GL_SRC_COLOR = 2 x texture x lightmap), exactly as Quake's overbright lighting
+        self.blend = 'GL_DST_COLOR GL_SRC_COLOR' if quake_light else 'GL_DST_COLOR GL_ZERO'
 
     def shader_name(self, texname):
         return 'textures/%s/%s' % (self.pack, safe_name(texname))
@@ -194,6 +198,10 @@ class MaterialBuilder:
             pass
         self.report.append({'texture': name, 'kind': k, 'source': src, 'size': [tex['w'], tex['h']]})
         img = 'textures/%s/%s' % (self.pack, base)
+        if k == 'anim' and self.steady_lights and has_luma and not any(t['name'] == '+a' + name[2:] for t in all_textures):
+            # a glowing animated light (no '+a' switch set): drawn steady on the frame the map uses, as the
+            # light styles are (r_flatlightstyles look), instead of pulsing through its frames
+            k = 'plain'
         if k == 'anim':
             frames = self._anim_frames(name, all_textures)
             for f in frames[1:]:
@@ -205,15 +213,17 @@ class MaterialBuilder:
                     elif f['pixels'] is not None:
                         self._write_classic(f, fb)
             fl = ' '.join('textures/%s/%s' % (self.pack, safe_name(f['name'])) for f in frames)
-            self.shaders[sn] = ANIM_SHADER % {'name': sn, 'img': img, 'frames': fl}
+            self.shaders[sn] = ANIM_SHADER % {'name': sn, 'img': img, 'frames': fl, 'blend': self.blend}
         elif k in ('water', 'slime', 'lava', 'teleport'):
             self.shaders[sn] = liquid_shader(sn, img, k, self.water_alpha)
         elif k == 'sky':
             self.shaders[sn] = SKY_SHADER % {'name': sn, 'img': img}
         elif k == 'fence':
-            self.shaders[sn] = FENCE_SHADER % {'name': sn, 'img': img}
+            self.shaders[sn] = FENCE_SHADER % {'name': sn, 'img': img, 'blend': self.blend}
         elif has_luma:
-            self.shaders[sn] = LUMA_SHADER % {'name': sn, 'img': img}
+            self.shaders[sn] = LUMA_SHADER % {'name': sn, 'img': img, 'blend': self.blend}
+        else:
+            self.shaders[sn] = PLAIN_SHADER % {'name': sn, 'img': img, 'blend': self.blend}
         return sn
 
     def _anim_frames(self, name, all_textures):
@@ -355,12 +365,11 @@ LUMA_SHADER = """%(name)s
 	}
 	{
 		map %(img)s
-		blendFunc GL_DST_COLOR GL_ZERO
+		blendFunc %(blend)s
 	}
 	{
 		map %(img)s_luma
 		blendFunc GL_ONE GL_ONE
-		glow
 	}
 }
 """
@@ -373,7 +382,7 @@ ANIM_SHADER = """%(name)s
 	}
 	{
 		animMap 5 %(frames)s
-		blendFunc GL_DST_COLOR GL_ZERO
+		blendFunc %(blend)s
 	}
 }
 """
@@ -391,8 +400,21 @@ FENCE_SHADER = """%(name)s
 	}
 	{
 		map $lightmap
-		blendFunc GL_DST_COLOR GL_ZERO
+		blendFunc GL_DST_COLOR GL_SRC_COLOR
 		depthFunc equal
+	}
+}
+"""
+
+PLAIN_SHADER = """%(name)s
+{
+	qer_editorimage %(img)s
+	{
+		map $lightmap
+	}
+	{
+		map %(img)s
+		blendFunc %(blend)s
 	}
 }
 """

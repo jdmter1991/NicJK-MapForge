@@ -70,7 +70,7 @@ class MapConverter:
         self.mapname = mapname or bsp.name
         wa = 1.0
         ws = bsp.entities[0] if bsp.entities else {}
-        for kk in ('_wateralpha', 'wateralpha', 'alpha'):
+        for kk in ('_wateralpha', 'wateralpha'):
             if kk in ws:
                 try: wa = float(ws[kk])
                 except ValueError: pass
@@ -81,6 +81,7 @@ class MapConverter:
         self.stats = {'brushes': 0, 'sides': 0, 'textured_sides': 0, 'caulk_sides': 0}
         self.nonsolid_shaders = {}
         self.hazards = []           # liquid volumes (normals, dists)
+        self.face_covered = {}      # Quake face -> area reproduced by brush sides
         # faces of each brush model, by (plane, side)
         self.face_index = {}
         for mi, m in enumerate(bsp.models):
@@ -89,6 +90,19 @@ class MapConverter:
         self.face_lo = np.array([p.min(axis=0) if len(p) else np.zeros(3) for p in bsp.face_polys])
         self.face_hi = np.array([p.max(axis=0) if len(p) else np.zeros(3) for p in bsp.face_polys])
         self.face_index = {k: np.array(v, np.int64) for k, v in self.face_index.items()}
+        # brush entities drawn see-through ("alpha" key, as vkQuake/FitzQuake-family engines draw them)
+        self.model_alpha = {}
+        for e in bsp.entities:
+            mk = e.get('model', '')
+            if mk.startswith('*') and mk[1:].isdigit():
+                try:
+                    a = float(e.get('alpha', '0'))
+                except ValueError:
+                    a = 0.0
+                if 0.0 < a < 0.999:
+                    self.model_alpha[int(mk[1:])] = a
+        self._qlight = None
+        self.alpha_light = {}       # (model, texture name) -> mean Quake light 0..255 per channel
 
     def face_tex(self, f):
         ti = int(self.bsp.face_texinfo[f])
@@ -104,7 +118,8 @@ class MapConverter:
         out = []
         b = self.bsp
         texs = b.textures
-        for contents, poly in model_volumes(b, mi, pad=64.0 if mi == 0 else 1.0):
+        vols = [(c, pp) for c, p0 in model_volumes(b, mi, pad=64.0 if mi == 0 else 1.0) for pp in self.split_by_texinfo(mi, p0)]
+        for contents, poly in vols:
             liquid = LIQUIDS.get(contents)
             sky = contents == -6
             if mode == 'world' and liquid:
@@ -114,23 +129,11 @@ class MapConverter:
             matched = []
             for key, n, d, w in poly.faces:
                 best = None
-                if key is not None:
-                    cands = self.face_index.get((mi, key[0], key[1]))
-                    if cands is not None:
-                        wlo = w.min(axis=0) - 0.1; whi = w.max(axis=0) + 0.1
-                        cands = cands[((self.face_lo[cands] <= whi) & (self.face_hi[cands] >= wlo)).all(axis=1)]
-                    if cands is not None and len(cands):
-                        wc = orient_ccw(w, n)
-                        ba = 0.0
-                        for f in cands:
-                            fp = b.face_polys[f]
-                            if len(fp) < 3:
-                                continue
-                            ar = poly_overlap_area(orient_ccw(fp, n), wc, n)
-                            if ar > ba:
-                                ba, best = ar, f
-                        if ba < 0.5:
-                            best = None
+                fs = self._side_faces(mi, key, n, w)
+                if fs:
+                    best, ba = max(fs, key=lambda x: x[1])
+                    for f_, a_ in fs:
+                        self.face_covered[f_] = self.face_covered.get(f_, 0.0) + a_
                 matched.append(best)
             if liquid:
                 for f in matched:
@@ -164,6 +167,8 @@ class MapConverter:
                         tm = texmat(n, d, vecs, max(tex['w'], 1), max(tex['h'], 1))
                         if mode == 'nonsolid':
                             shader = self.nonsolid(shader, tex)
+                        if mi in self.model_alpha:
+                            shader = self.translucent(shader, tex, mi)
                 if shader is None:
                     if liquid:
                         shader = 'textures/%s/liquid_hidden_%s' % (self.pack, liquid_kind)
@@ -175,21 +180,268 @@ class MapConverter:
                 else:
                     self.stats['textured_sides'] += 1
                 self.stats['sides'] += 1
-                sides.append('( %s ) ( %s ) ( %s ) ( ( %s ) ( %s ) ) %s 0 0 0' % (
+                # brush models folded into the world (func_wall, func_illusionary, ...) never block visibility in
+                # Quake, which keeps them out of the world tree; as detail brushes they don't block it in JA either
+                cflags = 134217728 if (mi != 0 and mode in ('world', 'nonsolid')) else 0
+                sides.append('( %s ) ( %s ) ( %s ) ( ( %s ) ( %s ) ) %s %d 0 0' % (
                     ' '.join(fmt(x) for x in pts[0]), ' '.join(fmt(x) for x in pts[1]), ' '.join(fmt(x) for x in pts[2]),
-                    ' '.join('%.9g' % x for x in tm[0]), ' '.join('%.9g' % x for x in tm[1]), shader[len('textures/'):]))
+                    ' '.join('%.9g' % x for x in tm[0]), ' '.join('%.9g' % x for x in tm[1]), shader[len('textures/'):], cflags))
             if len(sides) >= 4:
                 out.append('{\nbrushDef\n{\n' + '\n'.join(sides) + '\n}\n}\n')
                 self.stats['brushes'] += 1
         return out
 
+    def _side_faces(self, mi, key, n, w):
+        """Quake faces drawn on this side, with their overlap area"""
+        if key is None or not isinstance(key[0], (int, np.integer)):
+            return []
+        cands = self.face_index.get((mi, key[0], key[1]))
+        if cands is None:
+            return []
+        wlo = w.min(axis=0) - 0.1; whi = w.max(axis=0) + 0.1
+        cands = cands[((self.face_lo[cands] <= whi) & (self.face_hi[cands] >= wlo)).all(axis=1)]
+        out = []
+        wc = orient_ccw(w, n)
+        for f in cands:
+            fp = self.bsp.face_polys[f]
+            if len(fp) < 3:
+                continue
+            ar = poly_overlap_area(orient_ccw(fp, n), wc, n)
+            if ar > 0.05:
+                out.append((f, ar))
+        return out
+
+    def split_by_texinfo(self, mi, poly, depth=0):
+        """Split a volume along the edges of the Quake faces on its sides until every side lies under faces of a
+        single texinfo (one texture with one alignment), as the original brush faces were"""
+        if depth > 24:
+            return [poly]
+        b = self.bsp
+        for key, n, d, w in poly.faces:
+            fs = self._side_faces(mi, key, n, w)
+            if len({int(b.face_texinfo[f]) for f, _ in fs}) < 2:
+                continue
+            # cut along an edge of a face of the smallest group, perpendicular to the side
+            groups = {}
+            for f, ar in fs:
+                groups.setdefault(int(b.face_texinfo[f]), []).append((f, ar))
+            small = min(groups.values(), key=lambda g: sum(a for _, a in g))
+            for f, _ in small:
+                fp = orient_ccw(b.face_polys[f], n)
+                for i in range(len(fp)):
+                    e = fp[(i + 1) % len(fp)] - fp[i]
+                    cn = np.cross(e, n)
+                    ln_ = np.linalg.norm(cn)
+                    if ln_ < 1e-6:
+                        continue
+                    cn /= ln_
+                    cd = cn @ fp[i]
+                    dist = w @ cn - cd
+                    if dist.max() > 0.05 and dist.min() < -0.05:
+                        back, front = poly.split(('cut',), cn, cd)
+                        out = []
+                        for part in (back, front):
+                            if part is not None:
+                                out += self.split_by_texinfo(mi, part, depth + 1)
+                        return out
+        return [poly]
+
+    def bmodel_brushes(self, path, origin):
+        """brushes of a separate Quake BSP model (exploding boxes: maps/b_explob.bsp) placed at origin, with
+        its own textures in this package's materials"""
+        from .bsp import Bsp
+        data = self.fs.read(path) if self.fs else None
+        if not data:
+            self.ents.note(path, 'missing', 'model BSP not found')
+            return []
+        o = np.array([float(x) for x in origin.split()[:3]])
+        sub = Bsp(data, path)
+        # move the model to the origin: planes, face polygons, texture offsets, bounds
+        sub.plane_d = sub.plane_d + sub.plane_n @ o
+        sub.face_polys = [w + o for w in sub.face_polys]
+        v = sub.texinfo_vecs.copy()
+        v[:, :, 3] -= v[:, :, :3] @ o
+        sub.texinfo_vecs = v
+        for m in sub.models:
+            m['mins'] = m['mins'] + o; m['maxs'] = m['maxs'] + o
+        conv = MapConverter.__new__(MapConverter)
+        conv.__dict__.update(self.__dict__)
+        conv.bsp = sub
+        conv.face_index = {}
+        for mi, m in enumerate(sub.models):
+            for f in range(m['firstface'], m['firstface'] + m['numfaces']):
+                conv.face_index.setdefault((mi, int(sub.face_plane[f]), int(sub.face_side[f])), []).append(f)
+        conv.face_index = {k: np.array(vv, np.int64) for k, vv in conv.face_index.items()}
+        conv.face_lo = np.array([w.min(axis=0) if len(w) else np.zeros(3) for w in sub.face_polys])
+        conv.face_hi = np.array([w.max(axis=0) if len(w) else np.zeros(3) for w in sub.face_polys])
+        conv.face_covered = {}
+        out = conv.brushes_of(0, 'entity')
+        self.stats['brushes'] = conv.stats['brushes']
+        return out
+
+    def leaf_contents(self, p):
+        b = self.bsp
+        node = b.models[0]['headnode']
+        while node >= 0:
+            pl = int(b.node_plane[node])
+            node = int(b.node_children[node][0 if p @ b.plane_n[pl] - b.plane_d[pl] >= 0 else 1])
+        return int(b.leaf_contents[-1 - node])
+
+    def face_brushes(self, models):
+        """Thin non-solid brushes for the visible Quake faces no recovered brush side reproduces: faces of
+        non-solid detail (func_detail_illusionary and the like, which leave no volume in the BSP tree) and faces
+        whose volume could not carry them. Each brush is the face itself extruded one unit behind it; only the face
+        is drawn, with the face's own texture and alignment."""
+        b = self.bsp
+        texs = b.textures
+        out = []
+        n_made = 0
+        for mi in models:
+            m = b.models[mi]
+            for f in range(m['firstface'], m['firstface'] + m['numfaces']):
+                w = b.face_polys[f]
+                if len(w) < 3:
+                    continue
+                tix, vecs = self.face_tex(f)
+                tex = texs[tix]
+                k = kind_of(tex['name'])
+                if k in ('trigger', 'clip', 'skip', 'sky'):
+                    continue
+                pn = b.plane_n[int(b.face_plane[f])] * (1 if b.face_side[f] == 0 else -1)
+                pd = b.plane_d[int(b.face_plane[f])] * (1 if b.face_side[f] == 0 else -1)
+                wc = orient_ccw(w, pn)
+                area = 0.0
+                for i in range(1, len(wc) - 1):
+                    area += 0.5 * np.linalg.norm(np.cross(wc[i] - wc[0], wc[i + 1] - wc[0]))
+                if area < 0.5 or area - self.face_covered.get(f, 0.0) < 0.25 * area:
+                    continue
+                c = wc.mean(axis=0)
+                if mi == 0 and self.leaf_contents(c + pn * 0.5) not in (-1, -3, -4):
+                    continue                     # faces looking into solid, sky or lava are never seen
+                shader = self.nonsolid(self.mat.add(tex, texs), tex)
+                if mi in self.model_alpha:
+                    shader = self.translucent(shader, tex, mi)
+                skip = self.mat.add({'name': 'skip', 'w': 64, 'h': 64, 'pixels': None}, texs)
+                planes = [(pn, pd, shader, texmat(pn, pd, vecs, max(tex['w'], 1), max(tex['h'], 1))),
+                          (-pn, -(pd - 1.0), skip, None)]
+                for i in range(len(wc)):
+                    e = wc[(i + 1) % len(wc)] - wc[i]
+                    en = np.cross(e, pn)
+                    ln_ = np.linalg.norm(en)
+                    if ln_ < 1e-6:
+                        continue
+                    en /= ln_
+                    planes.append((en, en @ wc[i], skip, None))
+                sides = []
+                for n_, d_, sh, tm in planes:
+                    pts = plane_points(n_, d_, c)
+                    tm = tm or ([1 / 64, 0, 0], [0, 1 / 64, 0])
+                    sides.append('( %s ) ( %s ) ( %s ) ( ( %s ) ( %s ) ) %s %d 0 0' % (
+                        ' '.join(fmt(x) for x in pts[0]), ' '.join(fmt(x) for x in pts[1]), ' '.join(fmt(x) for x in pts[2]),
+                        ' '.join('%.9g' % x for x in tm[0]), ' '.join('%.9g' % x for x in tm[1]), sh[len('textures/'):], 134217728))
+                if len(sides) >= 4:
+                    out.append('{\nbrushDef\n{\n' + '\n'.join(sides) + '\n}\n}\n')
+                    n_made += 1
+        self.stats['face_brushes'] = n_made
+        return out
+
     def nonsolid(self, shader, tex):
+        """non-solid copy of a shader (same stages: animation, glow, liquids stay as they are)"""
         ns = shader + '_ns'
         if ns not in self.nonsolid_shaders:
-            img = 'textures/%s/%s' % (self.pack, safe_name(tex['name']))
-            self.nonsolid_shaders[ns] = ('%s\n{\n\tqer_editorimage %s\n\tsurfaceparm nonsolid\n\t{\n\t\tmap $lightmap\n\t}\n'
-                                         '\t{\n\t\tmap %s\n\t\tblendFunc GL_DST_COLOR GL_ZERO\n\t}\n}\n') % (ns, img, img)
+            src = self.mat.shaders.get(shader)
+            if src:
+                body = src[src.index('{'):]
+                if 'surfaceparm nonsolid' not in body:
+                    body = body.replace('{', '{\n\tsurfaceparm nonsolid', 1)
+                self.nonsolid_shaders[ns] = ns + '\n' + body
+            else:
+                img = 'textures/%s/%s' % (self.pack, safe_name(tex['name']))
+                self.nonsolid_shaders[ns] = ('%s\n{\n\tqer_editorimage %s\n\tsurfaceparm nonsolid\n\t{\n\t\tmap $lightmap\n\t}\n'
+                                             '\t{\n\t\tmap %s\n\t\tblendFunc %s\n\t}\n}\n') % (ns, img, img, self.mat.blend)
         return ns
+
+    def _model_light(self, mi, tname):
+        """mean Quake light (0..255 per channel, all styles) over the faces of brush model mi with texture tname"""
+        key = (mi, tname)
+        if key not in self.alpha_light:
+            from .lightimport import QuakeLight
+            if self._qlight is None:
+                lit = None
+                if self.fs is not None:
+                    try:
+                        lit = self.fs.read('maps/%s.lit' % self.bsp.name)
+                    except Exception:
+                        lit = None
+                self._qlight = QuakeLight(self.bsp, lit)
+            b = self.bsp; m = b.models[mi]
+            acc = np.zeros(3); wsum = 0.0
+            for f in range(m['firstface'], m['firstface'] + m['numfaces']):
+                w = b.face_polys[f]
+                if len(w) < 3 or b.textures[self.face_tex(f)[0]]['name'] != tname:
+                    continue
+                c = self._qlight.sample(f, np.vstack([w, w.mean(axis=0)[None]]))
+                if c is None:
+                    continue
+                area = 0.0
+                for i in range(1, len(w) - 1):
+                    area += 0.5 * np.linalg.norm(np.cross(w[i] - w[0], w[i + 1] - w[0]))
+                acc += c.mean(axis=0) * area; wsum += area
+            self.alpha_light[key] = acc / wsum if wsum > 0 else np.full(3, 128.0)
+        return self.alpha_light[key]
+
+    def translucent(self, shader, tex, mi):
+        """see-through copy of a shader for a brush entity with an "alpha" key. Quake draws such faces as
+        alpha x (texture x light) over what is behind; a blended stage cannot also multiply by the lightmap, so the
+        entity's mean Quake light for this texture goes into the stage colour (rgbGen const)."""
+        a = self.model_alpha[mi]
+        name = '%s_a%02d_m%d' % (shader, int(round(a * 100)), mi)
+        if name in self.nonsolid_shaders:
+            return name
+        src = self.nonsolid_shaders.get(shader) or self.mat.shaders.get(shader) or ''
+        L = self._model_light(mi, tex['name'])
+        ratio = np.clip(L / 128.0, 0.0, 2.0)      # Quake light 128 = the texture as it is, 255 = twice as bright
+        col = np.minimum(ratio, 1.0)
+        over = np.maximum(ratio - 1.0, 0.0) * a   # the overbright part, added in a second pass (rgbGen stops at 1)
+        head, stages, depth, cur = [], [], 0, None
+        body = src[src.index('{') + 1:src.rindex('}')] if '{' in src else ''
+        for line in body.split('\n'):
+            t = line.strip()
+            if t == '{' and depth == 0:
+                depth = 1; cur = []; continue
+            if t == '}' and depth == 1:
+                depth = 0; stages.append(cur); cur = None; continue
+            (cur if depth else head).append(t)
+        out_head = [h for h in head if h and not h.startswith('surfaceparm trans')] + ['surfaceparm trans', 'surfaceparm nolightmap']
+        out_st = []
+        for st in stages:
+            txt = ' '.join(st)
+            if '$lightmap' in txt:
+                continue
+            keep = [x for x in st if not x.lower().startswith(('blendfunc', 'rgbgen', 'alphagen', 'depthwrite'))]
+            bf = next((x for x in st if x.lower().startswith('blendfunc')), '')
+            if 'GL_ONE GL_ONE' in bf:            # glowing pixels (luma), added at the entity's alpha
+                keep += ['blendFunc GL_ONE GL_ONE', 'rgbGen const ( %.3f %.3f %.3f )' % (a, a, a)]
+            elif any(x.lower().startswith('alphafunc') for x in st):
+                keep = [x for x in keep if not x.lower().startswith('alphafunc')]
+                keep += ['blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA', 'rgbGen const ( %.3f %.3f %.3f )' % tuple(col),
+                         'alphaGen const %.3f' % a]
+            else:
+                keep += ['blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA', 'rgbGen const ( %.3f %.3f %.3f )' % tuple(col),
+                         'alphaGen const %.3f' % a]
+            out_st.append(keep)
+            if 'GL_ONE GL_ONE' not in bf and over.max() > 0.01:
+                base = [x for x in keep if not x.lower().startswith(('blendfunc', 'rgbgen', 'alphagen', 'alphafunc'))]
+                out_st.append(base + ['blendFunc GL_ONE GL_ONE', 'rgbGen const ( %.3f %.3f %.3f )' % tuple(over)])
+        if not out_st:
+            img = 'textures/%s/%s' % (self.pack, safe_name(tex['name']))
+            out_st = [['map ' + img, 'blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA',
+                       'rgbGen const ( %.3f %.3f %.3f )' % tuple(col), 'alphaGen const %.3f' % a]]
+        txt = name + '\n{\n' + ''.join('\t%s\n' % h for h in out_head)
+        for st in out_st:
+            txt += '\t{\n' + ''.join('\t\t%s\n' % x for x in st) + '\t}\n'
+        self.nonsolid_shaders[name] = txt + '}\n'
+        return name
 
     # ---- whole map
     def convert(self, map_path):
@@ -211,11 +463,16 @@ class MapConverter:
         wb = self.brushes_of(0, 'world')
         for mi, mode in world_extra:
             wb += self.brushes_of(mi, mode)
+        wb += self.face_brushes([0] + [mi for mi, _ in world_extra])
         for i, br in enumerate(wb):
             lines.append('// brush %d\n' % i + br)
         lines.append('}\n')
         for n, (keys, mi, mode) in enumerate(others, 1):
+            bmodel = keys.pop('_q1_bmodel', None); borg = keys.pop('_q1_origin', None)
             lines.append('// entity %d\n{\n' % n + ''.join('"%s" "%s"\n' % (k, v) for k, v in keys.items()))
+            if bmodel:
+                for i, br in enumerate(self.bmodel_brushes(bmodel, borg)):
+                    lines.append('// brush %d\n' % i + br)
             if mi is not None:
                 cls = keys['classname']
                 bmode = 'trigger' if cls.startswith('trigger_') else 'entity'

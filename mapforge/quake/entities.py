@@ -112,6 +112,13 @@ class EntityConverter:
             if 'angle' in e: k2['angle'] = e['angle']
             out.append((k2, None, None)); self.note(cls, ITEM_MAP[cls])
             return out
+        if cls in ('misc_explobox', 'misc_explobox2'):
+            # the box is its own little BSP model (maps/b_explob.bsp); convert.py builds its brushes at the origin
+            k2 = {'classname': 'func_breakable', 'health': '20', 'material': '11', 'splashDamage': '160',
+                  'splashRadius': '160', '_q1_bmodel': 'maps/b_explob.bsp' if cls == 'misc_explobox' else 'maps/b_exbox2.bsp',
+                  '_q1_origin': e.get('origin', '0 0 0')}
+            out.append((k2, None, 'bmodel')); self.note(cls, 'func_breakable (exploding box)')
+            return out
         if cls in AMBIENT:
             snd = AMBIENT[cls]; self.sounds.add(snd)
             out.append(({'classname': 'target_speaker', 'origin': e.get('origin', '0 0 0'),
@@ -254,6 +261,7 @@ class EntityConverter:
                 pass
         if 'target' in e:
             k['target'] = e['target']
+        # no 'style': the light stays steady (the lightmaps carry Quake's own light, all styles at full strength)
         if 'angle' in e and 'target' not in e and _f(e, 'angle', 0) != 0 and 'mangle' in e:
             pass
         return k
