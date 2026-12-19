@@ -966,7 +966,7 @@ def step_test(ctx):
             f.write('set mfgo "wait 600; %s; wait 60; quit"\nvstr mfgo\n' % cmds)
         args = [os.path.join(home, "nicjk.x86_64.exe"), "+set", "fs_basepath", ctx.p("ja_basepath"), "+set", "fs_homepath", home,
                 "+set", "fs_game", mod, "+set", "cl_renderer", ctx.cfg.get("renderer") or "rd-vulkant",
-                "+set", "r_mode", "-1", "+set", "r_fullscreen", "0", "+set", "r_customwidth", "1280", "+set", "r_customheight", "720",
+                "+set", "r_mode", "-1", "+set", "r_ext_multisample", "0", "+set", "r_fullscreen", "0", "+set", "r_customwidth", "1280", "+set", "r_customheight", "720",
                 "+set", "s_volume", "0", "+set", "s_musicvolume", "0", "+set", "sv_pure", "0", "+set", "sv_maxclients", "8",
                 "+set", "g_gametype", "0", "+set", "bot_minplayers", "0", "+set", "g_inactivity", "0", "+set", "net_port", "29191",
                 "+set", "logfile", "2", "+set", "com_maxfps", "60", "+set", "cg_thirdPersonAlpha", "1",
