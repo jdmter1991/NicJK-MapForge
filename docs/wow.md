@@ -36,7 +36,8 @@ for a fixed place (`g_wowLocation 51.5,-0.13`), never the machine's own location
 ## Adding a zone
 
 1. Check WoW's weather for the zone (which kinds its servers give it) and add it to `WOW_ZONE_CLIMATE` in
-   `JATWorldBuilder.js`; a zone with none listed gets every kind the real weather asks for.
+   `JATWorldBuilder.js` (sources: the emulators' zone weather tables, warcraft.wiki.gg's Weather effects list); a
+   zone with none listed stays fine whatever the real weather is (with `g_wowWeatherClimate 1`, the default).
 2. Add the map to the WoW map tab's list or the batch list; texture quality 2048 unless the map is too big.
 3. Run the job with lighting *devogi* and the game test on, and compare the shots with the wow.export viewport from
    the same place: the export must look like WoW.
