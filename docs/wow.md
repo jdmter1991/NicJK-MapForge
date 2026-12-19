@@ -43,5 +43,4 @@ for a fixed place (`g_wowLocation 51.5,-0.13`), never the machine's own location
 
 ## Queue
 
-Silvermoon (clean rebuild, about 6-8 hours), then after Naboo Theed: Suramar, Dalaran, Ulduar, Dragonblight,
-Icecrown.
+After Naboo Theed: Silvermoon (clean rebuild, about 6-8 hours), Suramar, Dalaran, Ulduar, Dragonblight, Icecrown.
