@@ -122,7 +122,7 @@ def quake_shots(qroot, it, vs, out, flat=True):
     return got
 
 
-def ja_shots(pk3s, m, vs, out, extra=(), renderer='rd-vulkant'):
+def ja_shots(pk3s, m, vs, out, extra=(), renderer='rd-vulkant', spectator=False):
     """NicJK screenshots at the same eye points: the JA eye is JA_EYE over the setviewpos z, Quake's 22 over its origin"""
     gt.sync_engine(gt.STEAM)
     for old in glob.glob(os.path.join(gt.HOME, 'base', '*.pk3')):
@@ -134,19 +134,22 @@ def ja_shots(pk3s, m, vs, out, extra=(), renderer='rd-vulkant'):
     before = set(glob.glob(os.path.join(shots, '*')))
     # in the game (a spectator ignores setviewpos), floating (noclip), first person with the saber hidden; the eye is
     # the eye is JA_EYE units over the setviewpos z in JA and 22 over the origin in Quake
-    cmds = ['wait 1200', 'togglemenu', 'team free', 'wait 1500', 'god', 'noclip', 'cg_fpls 1', 'cg_thirdperson 0', 'cg_drawGun 0',
+    # spectator: a free camera with no player model or saber in the picture (level shots)
+    team = ['team spectator', 'wait 1500'] if spectator else ['team free', 'wait 1500', 'god', 'noclip', 'cg_fpls 1']
+    fwd = 0.0 if spectator else FPLS_FWD
+    cmds = ['wait 1200', 'togglemenu'] + team + ['cg_thirdperson 0', 'cg_drawGun 0',
             'cg_draw2D 0', 'cg_fov 106.26', 'cg_fovAspectAdjust 0',
             'r_lightmap 0', 'r_novis 0', 'r_nocull 0', 'r_drawentities 1'] + list(extra) + ['wait 200']
     for k, (o, yaw) in enumerate(vs):
         # the first-person saber view (cg_fpls) puts the eye FPLS_FWD units in front of the origin
-        fx, fy = math.cos(math.radians(yaw)) * FPLS_FWD, math.sin(math.radians(yaw)) * FPLS_FWD
+        fx, fy = math.cos(math.radians(yaw)) * fwd, math.sin(math.radians(yaw)) * fwd
         cmds += ['setviewpos %g %g %g %g' % (o[0] - fx, o[1] - fy, o[2] + 22 - JA_EYE, yaw), 'wait 150', 'viewpos',
                  'screenshot mfview_%02d' % (k + 1), 'wait 100']
     cmds += ['wait 60', 'quit']
     cfg = os.path.join(gt.HOME, 'nicjk', 'mf_compare.cfg')
     open(cfg, 'w').write('\n'.join(cmds) + '\n')          # one command per line (a long vstr string is cut off)
     args = [os.path.join(gt.HOME, 'nicjk.x86_64.exe'), '+set', 'fs_basepath', gt.STEAM, '+set', 'fs_homepath', gt.HOME,
-            '+set', 'fs_game', 'nicjk', '+set', 'cl_renderer', renderer, '+set', 'r_mode', '-1', '+set', 'r_fullscreen', '0',
+            '+set', 'fs_game', 'nicjk', '+set', 'cl_renderer', renderer, '+set', 'r_mode', '-1', '+set', 'r_fullscreen', '0', '+set', 'r_ext_multisample', '0',
             '+set', 'r_customwidth', '1280', '+set', 'r_customheight', '720', '+set', 's_volume', '0', '+set', 'sv_pure', '0',
             '+set', 'sv_maxclients', '8', '+set', 'g_gametype', '0', '+set', 'net_port', '29195', '+set', 'com_maxfps', '60',
             '+set', 'bot_minplayers', '0', '+set', 'logfile', '2', '+devmap', m, '+exec', 'mf_compare.cfg']

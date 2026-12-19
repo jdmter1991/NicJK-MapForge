@@ -109,7 +109,7 @@ def run(pk3s, maps, bots=6, bot_seconds=150, engine=STEAM, basepath=STEAM, shots
                 os.remove(f)
         before = set(glob.glob(os.path.join(shots, '*')))
         args = [os.path.join(HOME, 'nicjk.x86_64.exe'), '+set', 'fs_basepath', basepath, '+set', 'fs_homepath', HOME,
-                '+set', 'fs_game', 'nicjk', '+set', 'cl_renderer', 'rd-vulkant', '+set', 'r_mode', '-1', '+set', 'r_fullscreen', '0',
+                '+set', 'fs_game', 'nicjk', '+set', 'cl_renderer', 'rd-vulkant', '+set', 'r_mode', '-1', '+set', 'r_fullscreen', '0', '+set', 'r_ext_multisample', '0',
                 '+set', 'r_customwidth', '1280', '+set', 'r_customheight', '720', '+set', 's_volume', '0', '+set', 's_musicvolume', '0',
                 '+set', 'sv_pure', '0', '+set', 'sv_maxclients', '16', '+set', 'g_gametype', str(gametype), '+set', 'g_inactivity', '0',
                 '+set', 'net_port', '29193', '+set', 'logfile', '2', '+set', 'g_log', 'games.log', '+set', 'g_logSync', '1', '+set', 'com_maxfps', '60', '+set', 'bot_minplayers', '0',

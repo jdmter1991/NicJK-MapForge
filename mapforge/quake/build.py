@@ -246,13 +246,20 @@ class Build:
         return r
 
     def step_package(self):
+        # level shot: a chosen view in work/quake/levelshots/<map>.jpg if there is one, else the first test shot;
+        # cropped to 4:3 around the centre (the menus show level shots at 4:3) and stored at 512 x 512
+        picked = os.path.join(ROOT, 'work', 'quake', 'levelshots', self.mapname + '.jpg')
         shots = os.path.join(ROOT, 'work', 'quake', 'tests', self.mapname)
         ls = sorted(f for f in os.listdir(shots) if f.startswith('shot_')) if os.path.isdir(shots) else []
-        if ls:
+        src = picked if os.path.isfile(picked) else (os.path.join(shots, ls[0]) if ls else None)
+        if src:
             from PIL import Image
+            im = Image.open(src).convert('RGB')
+            w, h = im.size
+            if w * 3 > h * 4:
+                cw = h * 4 // 3; im = im.crop(((w - cw) // 2, 0, (w - cw) // 2 + cw, h))
             os.makedirs(os.path.join(self.stage, 'levelshots'), exist_ok=True)
-            Image.open(os.path.join(shots, ls[0])).convert('RGB').resize((512, 512)).save(
-                os.path.join(self.stage, 'levelshots', self.mapname + '.jpg'), quality=90)
+            im.resize((512, 512), Image.LANCZOS).save(os.path.join(self.stage, 'levelshots', self.mapname + '.jpg'), quality=92)
         pk3 = os.path.join(ROOT, 'work', 'quake', 'pk3', self.pack + '.pk3')
         n = make_pk3(self.stage, pk3)
         rep = self.report(); rep['pk3'] = pk3; rep['pk3_files'] = n; self.save_report(rep)
