@@ -1,0 +1,35 @@
+{
+ "_comment": "Settings of wow_bake.py and bake_sun_shadow.py for WoW maps (the WoW counterpart of naboo_config.json).",
+ "shadow": {
+  "size": 8192,
+  "cpu_size": 1024,
+  "raster_sub": 3,
+  "raster_rank": 4,
+  "min_caster_radius_units": 0.0,
+  "detail_scale": 3,
+  "detail_min_caster_radius_units": 0.0,
+  "detail_cover": 1
+ },
+ "foliage_alpha_gain": 1.0,
+ "no_cast_substrings": [
+  "glow",
+  "aura",
+  "flame",
+  "cloud",
+  "orb",
+  "fx_",
+  "7fx",
+  "beam",
+  "spark",
+  "star",
+  "rapid"
+ ],
+ "gi_light_gain": 1.0,
+ "sky_lower_share": 0.6,
+ "devogi_look": "devogi",
+ "devogi_bounces": 8,
+ "plain_bounce_gain": 1.1,
+ "plain_bounce_gain2": 1.8,
+ "gi_target": "classic",
+ "_gi_target": "classic: GI brightness matched to the renderer's own unbaked lighting of the map; wow_viewport: to wow.export's viewport formula texture * (ambient + direct * N.L)"
+}

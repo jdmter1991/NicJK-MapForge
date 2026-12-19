@@ -41,6 +41,12 @@ DEFAULT_TEST = ("togglemenu; team free; wait 300; cg_thirdperson 1; cg_thirdpers
                 "cg_thirdpersonangle 180; wait 60; screenshot; wait 100; cg_thirdperson 0; noclip; wait 30; +moveup; wait 120; "
                 "-moveup; +lookdown; wait 25; -lookdown; wait 60; screenshot; wait 100; +left; wait 90; -left; wait 60; screenshot; wait 100")
 
+# the game test of a WoW map: NicJK's WoW lighting, live sky, weather and map effects (wow-lighting, in NicJK since
+# 0ea001e43). The real weather is looked up for a fixed place, never the machine's own (no IP geolocation in tests).
+WOW_TEST_ARGS = ["+set", "r_tworld", "1", "+set", "r_tworldWoWLight", "1", "+set", "r_tworldShadows", "1",
+                 "+set", "r_tworldWoWGI", "1", "+set", "r_tworldWoWWeather", "1", "+set", "g_wowLocation", "51.5,-0.13",
+                 "+set", "cg_m2fxMapDistance", "4096"]
+
 DEFAULT_OPTIONS = {"lighting": "devogi", "rays": 128, "shadow_size": 8192, "rebuild": False, "rebuild_collision": False,
                    "test": True, "test_cmds": DEFAULT_TEST, "package": True, "bsp_preset": "normal", "bsp_live": False,
                    "ship_bsp": True, "spec": "low", "guess": False, "q_light": "fast", "q_bots": 6,
@@ -889,6 +895,8 @@ def _lock_remove(path, mine):
 
 def _sync_engine(ctx, home):
     src = ctx.p("nicjk_build")
+    if ctx.job["kind"] == "wow" and ctx.p("nicjk_build_wow"):  # a build with WoW's lighting / sky / weather / effects
+        src = ctx.p("nicjk_build_wow")
     if not src or not os.path.isfile(os.path.join(src, "nicjk.x86_64.exe")):
         raise StepError("the NicJK build folder is not set in Settings")
     mod = ctx.cfg.get("mod") or "nicjk"
@@ -896,14 +904,23 @@ def _sync_engine(ctx, home):
     files = [("nicjk.x86_64.exe", ""), ("SDL2.x86_64.dll", ""), ("OpenALSoft.x86_64.dll", "")]
     files += [(os.path.basename(f), "") for f in glob.glob(os.path.join(src, "rd-*_x86_64.dll"))]
     files += [(n, mod) for n in ("cgamex86_64.dll", "uix86_64.dll", "jampgamex86_64.dll")]
+    # the test home is shared by every kind of job: when the last copy came from another build, copy all of this one
+    mark = os.path.join(home, "mapforge_engine.txt")
+    try:
+        with open(mark, encoding="utf-8") as fh:
+            other = os.path.normcase(os.path.abspath(fh.read().strip())) != os.path.normcase(os.path.abspath(src))
+    except OSError:
+        other = True
     n = 0
     for f, sub in files:
         a, b = os.path.join(src, sub, f), os.path.join(home, sub, f)
-        if os.path.isfile(a) and (not os.path.isfile(b) or os.path.getmtime(a) > os.path.getmtime(b) + 1 or os.path.getsize(a) != os.path.getsize(b)):
+        if os.path.isfile(a) and (other or not os.path.isfile(b) or os.path.getmtime(a) > os.path.getmtime(b) + 1 or os.path.getsize(a) != os.path.getsize(b)):
             shutil.copy2(a, b)
             n += 1
     if n:
         ctx.log("copied %d engine files from %s into the test home" % (n, src))
+    with open(mark, "w", encoding="utf-8") as fh:
+        fh.write(src)
 
 
 def step_test(ctx):
@@ -954,6 +971,8 @@ def step_test(ctx):
                 "+devmap", ctx.mapfile, "+exec", "mapforge_test.cfg"]
         if ctx.job["kind"] == "blend":  # the map's own renderer settings (the Naboo cooked world: instancing, shadows, PBR)
             args[-4:-4] = recipes.load(ctx.job["map"]["recipe"]).get("game_args") or []
+        if ctx.job["kind"] == "wow":  # WoW's light, sky, weather and effects; noon, so the shots and level shot are lit
+            args[-4:-4] = WOW_TEST_ARGS + ["+set", "r_tworldWoWTime", str(o.get("wow_time", 1440))]
         ctx.progress(0.2, "game running")
         timeout = int(ctx.cfg.get("game_timeout") or 300)
         if ctx.job["kind"] == "blend":  # big cooked worlds load for minutes
@@ -1061,6 +1080,21 @@ def step_package(ctx):
                 add(os.path.relpath(os.path.join(dp, f), g).replace("\\", "/"))
         for f in glob.glob(os.path.join(g, "textures", "wowmap_sys", "*")):
             add(os.path.relpath(f, g).replace("\\", "/"))
+        # everything else the builder wrote for this map (its report lists it): the particle effects (.efx and the
+        # exact .m2fx data, their shaders, textures and models), the weather and its sounds, the sky box and live sky
+        # model, WoW's terrain texturing and day light
+        rep = Store._read(os.path.join(g, "maps", name + "_tworld_report.json")) or {}
+        listed = [f for f in rep.get("files") or [] if not f.endswith("_report.json")]  # (exporters' own reports)
+        if not listed:
+            ctx.log("(the build report lists no files: built before wow.export recorded them, so only the map's own "
+                    "folders are packed; export the map again for its effects, weather and sky)")
+        missing = [f for f in listed if not os.path.isfile(os.path.join(g, f))]
+        for f in listed:
+            add(f.replace("\\", "/").lstrip("/"))
+        for f in missing[:20]:
+            ctx.log("  listed by the build but missing: " + f)
+        if missing:
+            ctx.log("%d listed files are missing in %s" % (len(missing), g))
     # the level shot (map menu / loading screen): the first test screenshot
     shots = (ctx.job["result"].get("test") or {}).get("shots") or []
     if shots and ship_bsp:

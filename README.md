@@ -18,12 +18,12 @@ and **prebakes** DevoGI lighting for many maps at once, like DevoJK's Precompile
 | Step | What runs | Output |
 |---|---|---|
 | **wow.export + WoW data** | starts the wow.export build set in Settings (if it is not running) and loads the WoW data (Blizzard CDN or a local install) | |
-| **Export** | wow.export's Maps tab → *Jedi Academy (tworld)* export of the chosen tiles: terrain with baked textures, buildings, doodads, liquids, collision meshes; then `JATWorldBuilder` writes the world file and, through the BSP tools, the collision BSP and player starts. The playable area comes from WoW's own world map (`UiMapAssignment`). | `maps/<name>.tworld`, `.bsp`, `shaders/<name>.shader`, `textures/wow/<map>/…`, `scripts/<name>.arena` |
+| **Export** | wow.export's Maps tab → *Jedi Academy (tworld)* export of the chosen tiles: terrain with baked textures, buildings, doodads, liquids, collision meshes; then `JATWorldBuilder` writes the world file and, through the BSP tools, the collision BSP and player starts. The playable area comes from WoW's own world map (`UiMapAssignment`). | `maps/<name>.tworld`, `.bsp`, `shaders/<name>.shader`, `textures/wow/<map>/…`, `scripts/<name>.arena`; WoW's look (see [docs/wow.md](docs/wow.md)): `.twlight` (WoW's light and whole day), sky box with day slices and `.twsky` live sky, `.twweather` + weather effects and sounds, WoW terrain texturing, `.twpfx` map particle effects (`.efx` and exact `.m2fx`) |
 | **Collision BSP + player starts** | checks the BSP and its starts; if the export did not write them (or *rebuild* is ticked) runs `write_collision_bsp_wow.py` and `fix_spawns.py --box <playable area>` itself. Draws a picture of the starts. | `maps/<name>.bsp` with `info_player_*` |
-| **Lighting** | `wow_bake.py` (DevoGI tools folder): sun shadow map, vertex AO and DevoGI vertex GI from WoW's own sun / ambient light and the map's textures; the files are installed next to the world file | `maps/<name>_shadow.dds`, `.tshadow`, `.tao`, `.tgi`, `.tgix`, `_gi.dds` |
+| **Lighting** | `wow_bake.py` (`vendor/ja_map/devogi`): sun shadow map, vertex AO and DevoGI vertex GI from WoW's own sun / ambient light and the map's textures; the files are installed next to the world file | `maps/<name>_shadow.dds`, `.tshadow`, `.tao`, `.tgi`, `.tgix`, `_gi.dds` |
 | **DevoGI lightmap bake** (BSP maps) | `mapcompiler -game ja -devogi [-fast\|-extreme] [-live] maps/<path>.bsp` (DevoQ3Map2), on a copy of the BSP at its in-game path | `maps/<path>_LO_GI.DAT` / `_HI_GI.DAT` |
-| **Game test** | waits for `bench.lock` and for any running NicJK game, adds its own lock line, runs the NicJK build on the map (`devmap`) with your console script, collects the screenshots and the console log, makes a contact sheet, removes only its own lock line | `work/jobs/<id>/shots/`, `contact_sheet.jpg`, `qconsole.log` |
-| **Package** | zips the map's files (world, BSP, lighting, shaders, textures, arena, a level shot from the first screenshot) | `work/pk3/zz_<name>.pk3` |
+| **Game test** | waits for `bench.lock` and for any running NicJK game, adds its own lock line, runs the NicJK build on the map (`devmap`) with your console script, collects the screenshots and the console log, makes a contact sheet, removes only its own lock line. WoW maps run with WoW's lighting, live sky, weather and map effects at noon, the real weather looked up for a fixed place (never the machine's own), on the *NicJK build for WoW maps* if set | `work/jobs/<id>/shots/`, `contact_sheet.jpg`, `qconsole.log` |
+| **Package** | zips the map's files (world, BSP, lighting, shaders, textures, arena, a level shot from the first screenshot); for WoW maps also every file the build report lists (effects, weather, sky, terrain) | `work/pk3/zz_<name>.pk3` |
 
 ## Requirements
 
@@ -33,12 +33,13 @@ and **prebakes** DevoGI lighting for many maps at once, like DevoJK's Precompile
   build folder whose `package.json` has `--remote-debugging-port=<port> --remote-allow-origins=*` in its
   `chromium-args`. Use its own copy (its own `name`, so its own settings and cache) rather than the one you work in:
   MapForge changes its export settings and shows the map it exports.
-- For lighting: the DevoGI tools folder with `wow_bake.py` and its `bin/` executables (built with its `build.bat`).
+- For lighting: `vendor/ja_map/devogi` (`wow_bake.py` and its `bin/` executables; `build.bat` rebuilds them).
 - For BSP maps: DevoQ3Map2's `mapcompiler.exe` (`tools\build_devoq3map2.bat <DevoQ3Map2 source>` builds it with
   CMake and Visual Studio 2022).
 - For the game test: Jedi Academy's `GameData` (with `base/`) and a NicJK build folder (`nicjk.x86_64.exe`, its
   renderers and `nicjk/` game DLLs). MapForge copies those into its own test home (`work/ja_home`), so it never
-  writes into your game install.
+  writes into your game install. WoW maps need a build with NicJK's WoW lighting, sky, weather and map effects
+  (NicJK_Unlimited since `0ea001e43`); set it as *NicJK build for WoW maps* if the main build is older.
 
 ## Start
 

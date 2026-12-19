@@ -25,6 +25,7 @@ FIELDS = {
     "blender": ("Blender", "blender.exe, for Blender map recipes whose project config does not name one."),
     "ja_basepath": ("Jedi Academy GameData", "fs_basepath: the GameData folder with base/."),
     "nicjk_build": ("NicJK build", "Folder with nicjk.x86_64.exe, its renderers and <mod>/ game DLLs. Copied into the test home."),
+    "nicjk_build_wow": ("NicJK build for WoW maps", "Optional: a NicJK build with WoW's lighting, live sky, weather and map effects (NicJK_Unlimited since 0ea001e43) for the WoW map tests. Empty: the NicJK build above."),
     "ja_home": ("Test home", "fs_homepath of the test game. Maps are written into <home>/<mod>/."),
     "mod": ("Mod folder", "fs_game (nicjk)."),
     "renderer": ("Renderer", "cl_renderer for the test (rd-vulkant)."),
@@ -43,7 +44,7 @@ DEFAULTS = {
     "restart_wowexport_on_change": True,
     "staging_dir": "",
     "ja_map_tools": "vendor/ja_map",
-    "devogi_tools": "",
+    "devogi_tools": "vendor/ja_map/devogi",
     "devoq3map2": "",
     "player_config": "",
     "prebake_out": "",
@@ -51,6 +52,7 @@ DEFAULTS = {
     "blend_projects": {},
     "ja_basepath": "",
     "nicjk_build": "",
+    "nicjk_build_wow": "",
     "ja_home": "work/ja_home",
     "mod": "nicjk",
     "renderer": "rd-vulkant",
@@ -62,7 +64,7 @@ DEFAULTS = {
 }
 
 PATH_KEYS = {"blender", "python", "wowexport_runtime", "staging_dir", "ja_map_tools", "devogi_tools", "devoq3map2", "ja_basepath",
-             "nicjk_build", "ja_home", "bench_lock", "pk3_dir"}
+             "nicjk_build", "nicjk_build_wow", "ja_home", "bench_lock", "pk3_dir"}
 
 
 def _read(path):
@@ -114,6 +116,7 @@ def check(c):
         "devoq3map2": lambda p: os.path.isfile(p),
         "ja_basepath": lambda p: os.path.isdir(os.path.join(p, "base")),
         "nicjk_build": lambda p: os.path.isfile(os.path.join(p, "nicjk.x86_64.exe")),
+        "nicjk_build_wow": lambda p: os.path.isfile(os.path.join(p, "nicjk.x86_64.exe")),
         "bench_lock": lambda p: os.path.isdir(os.path.dirname(p)),
     }
     for k, test in need.items():
