@@ -210,7 +210,7 @@ use_raster = os.path.exists(RASTER) and "--lattice" not in sys.argv
 if use_raster:
     import subprocess, tempfile
     SUB = int(cfg.get("raster_sub", 3)); RANK = int(cfg.get("raster_rank", 4))
-    tmp = tempfile.mkdtemp(prefix="shadow_raster_")
+    tmp = tempfile.mkdtemp(prefix="shadow_raster_", dir=OUTDIR)
     jobp = os.path.join(tmp, "job.bin"); rawp = os.path.join(tmp, "depth.raw")
     with open(jobp, "wb") as f:
         f.write(struct.pack("<4s5i", b"SJOB", W, H, SUB, RANK, nmat))
