@@ -1131,6 +1131,9 @@ def step_package(ctx):
     ctx.log("%s: %d files, %.1f MB" % (pk3, len(files), size / 1e6))
     ctx.job["result"]["package"] = {"pk3": pk3, "files": len(files), "bytes": size}
     inst = ctx.p("pk3_dir_wow") if ctx.job["kind"] == "wow" else ""
+    if inst and ctx.job["steps"]["test"]["status"] != "done":
+        ctx.log("WoW PK3 saved but not installed: the game test did not pass or was skipped")
+        inst = ""
     if inst:
         # straight into the game (Settings: WoW map pk3 install folder), only while no game runs: a running game
         # holds its pk3s open, and a pk3 must never change under it
