@@ -1,6 +1,6 @@
 """In-game test of converted Quake maps in NicJK multiplayer.
 
-  python -m mapforge.quake.gametest <pk3> [<pk3> …] --maps a,b [--bots N] [--bot-seconds S] [--engine DIR]
+  python -m mapforge.quake.gametest <pk3> [<pk3> вЂ¦] --maps a,b [--bots N] [--bot-seconds S] [--engine DIR]
 
 Uses its own test home (work/quake/ja_home: the engine copied from --engine, by default the Steam install's
 CI-built NicJK; the pk3s under test in its base folder), so neither the Steam install nor another test home is
@@ -9,6 +9,7 @@ lock line and removes only that line. Per map: screenshots from the spawn points
 bots load the route file and move along it (origins logged by a console script)."""
 import argparse, glob, json, os, re, shutil, subprocess, sys, time
 
+from .. import bench
 from . import inventory as inv
 from .bsp import Bsp
 
@@ -23,21 +24,8 @@ def log(*a):
     print(time.strftime('%H:%M:%S'), *a, flush=True)
 
 
-def lock_lines():
-    try:
-        return [l.rstrip('\n') for l in open(LOCK, encoding='utf-8', errors='replace') if l.strip()]
-    except OSError:
-        return []
-
-
 def lock_remove(mine):
-    for _ in range(20):
-        try:
-            keep = [l for l in lock_lines() if l != mine]
-            open(LOCK, 'w', encoding='utf-8').write(''.join(l + '\n' for l in keep))
-            return
-        except OSError:
-            time.sleep(0.5)
+    bench.release(LOCK, mine)
 
 
 def clients_running():
@@ -48,17 +36,13 @@ def clients_running():
 def take_bench(what):
     t0 = time.time()
     while True:
-        others = [l for l in lock_lines() if not l.startswith(TAG + ':')]
         busy = clients_running()
-        if not others and not busy:
-            mine = '%s: %s %s' % (TAG, what, time.strftime('%H:%M:%S'))
-            open(LOCK, 'a', encoding='utf-8').write(mine + '\n')
-            time.sleep(3)
-            if [l for l in lock_lines() if not l.startswith(TAG + ':')]:
-                lock_remove(mine); time.sleep(20); continue
-            return mine
+        if not busy:
+            mine = bench.try_claim(LOCK, TAG, '%s %s' % (what, time.strftime('%H:%M:%S')), settle=3)
+            if mine:
+                return mine
         if int(time.time() - t0) % 300 < 15:
-            log('waiting for the bench:', (' | '.join(others) or ', '.join(busy))[:160])
+            log('waiting for the bench:', ', '.join(busy) if busy else LOCK)
         time.sleep(15)
 
 

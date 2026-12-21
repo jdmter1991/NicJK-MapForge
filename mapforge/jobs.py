@@ -20,7 +20,7 @@ import traceback
 import uuid
 import zipfile
 
-from . import cdp, config, procs, recipes
+from . import bench, cdp, config, procs, recipes
 
 ROOT = config.ROOT
 WORK = os.path.join(ROOT, "work")
@@ -882,19 +882,6 @@ def _lock_lines(path):
         return []
 
 
-def _lock_remove(path, mine):
-    """Remove only this tool's own line (never the file)."""
-    for _ in range(20):
-        try:
-            lines = _lock_lines(path)
-            keep = [l for l in lines if l != mine]
-            with open(path, "w", encoding="utf-8") as f:
-                f.write("".join(l + "\n" for l in keep))
-            return
-        except OSError:
-            time.sleep(0.5)
-
-
 def _sync_engine(ctx, home):
     src = ctx.p("nicjk_build")
     if ctx.job["kind"] == "wow" and ctx.p("nicjk_build_wow"):  # a build with WoW's lighting / sky / weather / effects
@@ -931,30 +918,24 @@ def step_test(ctx):
         return "skipped"
     home = ctx.p("ja_home")
     mod = ctx.cfg.get("mod") or "nicjk"
-    _sync_engine(ctx, home)
     lock = ctx.p("bench_lock")
     tag = ctx.cfg.get("lock_tag") or "mapforge"
     mine = None
     t0 = now()
     while True:
         busy = procs.by_name_prefix("nicjk")
-        others = [l for l in _lock_lines(lock) if not l.startswith(tag + ":")] if lock else []
-        if not busy and not others:
-            if lock:
-                mine = "%s: game test %s %s" % (tag, ctx.name, stamp())
-                with open(lock, "a", encoding="utf-8") as f:
-                    f.write(mine + "\n")
-                time.sleep(1)
-                if [l for l in _lock_lines(lock) if not l.startswith(tag + ":")]:  # someone came in at the same moment
-                    _lock_remove(lock, mine)
-                    mine = None
-                    ctx.sleep(7)
-                    continue
-            break
+        if not busy:
+            if not lock:
+                break
+            mine = bench.try_claim(lock, tag, "game test %s %s" % (ctx.name, stamp()), settle=1)
+            if mine:
+                break
+        others = _lock_lines(lock) if lock else []
         why = ("a game is running: " + ", ".join(n for _, n in busy)) if busy else ("bench.lock: " + " | ".join(others))
         ctx.progress(None, "waiting (%d s): %s" % (now() - t0, why[:140]))
         ctx.sleep(10)
     try:
+        _sync_engine(ctx, home)
         shots = os.path.join(home, mod, "screenshots")
         # the player's own screenshots (/here marks and others) stay: only the files this run writes are collected
         before = set(glob.glob(os.path.join(shots, "*")))
@@ -982,7 +963,7 @@ def step_test(ctx):
         ctx.run(args, cwd=home, timeout=timeout, progress_re=False, ok_codes=None)
     finally:
         if mine:
-            _lock_remove(lock, mine)
+            bench.release(lock, mine)
     out = os.path.join(ctx.dir, "shots")
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
