@@ -18,11 +18,12 @@ let selJob = null, selStep = null, logOffset = 0, logKey = '';
 $$('#newTabs button').forEach((b) => b.onclick = () => {
 	$$('#newTabs button').forEach((x) => x.classList.toggle('on', x === b));
 	$$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== b.dataset.tab));
-	const own = b.dataset.tab === 'prebake' || b.dataset.tab === 'blend' || b.dataset.tab === 'quake';
+	const own = b.dataset.tab === 'prebake' || b.dataset.tab === 'blend' || b.dataset.tab === 'quake' || b.dataset.tab === 'swtor';
 	$('#opts').classList.toggle('hidden', own); $('#addBtn').parentElement.classList.toggle('hidden', own);
 	if (b.dataset.tab === 'prebake' && !PB) loadPrebake();
 	if (b.dataset.tab === 'blend' && !RC) loadRecipes();
 	if (b.dataset.tab === 'quake' && !QK) loadQuake();
+	if (b.dataset.tab === 'swtor' && !SW) loadSwtor();
 });
 const tab = () => $('#newTabs button.on').dataset.tab;
 
@@ -141,7 +142,7 @@ function drawQueue() {
 		const cur = S.steps[j.kind].map((k) => j.steps[k]).find((s) => ['running', 'paused', 'failed', 'interrupted', 'stopped'].includes(s.status));
 		const err = cur && ['failed', 'interrupted'].includes(cur.status);
 		return `<div class="job${selJob === j.id ? ' sel' : ''}" data-id="${j.id}">
-			<div class="top"><div><span class="t">${esc(j.map.title || j.map.name)}</span><span class="n">${esc(j.map.name)}${j.kind === 'wow' ? ' &middot; map ' + j.map.id + ' &middot; ' + (j.map.tiles ? j.map.tiles.length + ' tiles' : 'all tiles') + ' &middot; ' + j.map.quality : j.kind === 'prebake' ? ' &middot; DevoGI prebake, ' + j.options.spec + ' spec' : j.kind === 'blend' ? ' &middot; Blender map, recipe ' + j.map.recipe + ', GI ' + j.options.gi_mode : ' &middot; BSP'}</span></div>
+			<div class="top"><div><span class="t">${esc(j.map.title || j.map.name)}</span><span class="n">${esc(j.map.name)}${j.kind === 'wow' ? ' &middot; map ' + j.map.id + ' &middot; ' + (j.map.tiles ? j.map.tiles.length + ' tiles' : 'all tiles') + ' &middot; ' + j.map.quality : j.kind === 'prebake' ? ' &middot; DevoGI prebake, ' + j.options.spec + ' spec' : j.kind === 'blend' ? ' &middot; Blender map, recipe ' + j.map.recipe + ', GI ' + j.options.gi_mode : j.kind === 'swtor' ? ' &middot; SWTOR, ' + j.map.target : ' &middot; BSP'}</span></div>
 			<div class="btns"><span class="badge st-${j.state}">${j.state}</span>${jobButtons(j)}</div></div>
 			<div class="steps">${steps}</div>
 			${cur?.msg ? `<div class="msg${err ? ' err' : ''}">${esc(cur.msg)}</div>` : ''}</div>`;
@@ -175,6 +176,7 @@ function resultCards(j) {
 	if (r.bsplight) c.push(`<div class="card"><h3>DevoGI bake</h3>${r.bsplight.files.map(esc).join('<br>')}</div>`);
 	if (r.test) c.push(`<div class="card"><h3>Game test: ${r.test.shots.length} screenshots</h3>${r.test.sheet ? `<img src="${u(r.test.sheet)}?${j.steps.test?.ended}">` : ''}
 		${r.test.warnings?.length ? `<details><summary>${r.test.warnings.length} console warnings</summary><div class="muted">${r.test.warnings.map(esc).join('<br>')}</div></details>` : ''}</div>`);
+	if (r.swtor) c.push(`<div class="card"><h3>SWTOR map</h3>${Object.entries(r.swtor).map(([k, s]) => `${esc(k)}: ${esc(s.message)}${s.broken.length ? '<br>' + s.broken.map((b) => `<span class="st-failed">${esc(b)}</span>`).join('<br>') : ''}${s.losses?.length ? `<details><summary>${s.losses.length} kinds of things not in the map</summary>${s.losses.map((x) => `<div class="st-stopped">${esc(x)}</div>`).join('')}</details>` : ''}`).join('<br>')}${r.swtor.package?.pk3 ? `<br><button class="small" data-open="${esc(r.swtor.package.pk3)}">Show in Explorer</button>` : ''}</div>`);
 	if (r.package) c.push(`<div class="card"><h3>pk3</h3>${esc(r.package.pk3)}<br>${r.package.files} files, ${(r.package.bytes / 1e6).toFixed(1)} MB<br><button class="small" data-open="${esc(r.package.pk3)}">Show in Explorer</button></div>`);
 	return c.join('');
 }

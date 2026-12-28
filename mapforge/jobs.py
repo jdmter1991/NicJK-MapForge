@@ -6,6 +6,7 @@ time, in queue order: wow.export and the test game are single instances.
 
 WoW map:  source -> export -> collision -> lighting -> test -> package
 BSP map:  bsplight -> test -> package
+SWTOR:    scan -> extract -> convert -> effects -> compile -> package -> test -> install (mapforge/swtor)
 """
 import datetime
 import glob
@@ -30,12 +31,15 @@ STEPS = {"wow": ["source", "export", "collision", "lighting", "test", "package"]
          "bsp": ["bsplight", "test", "package"],
          "prebake": ["prebake"],
          "blend": ["blend_export", "cook", "blend_collision", "source_light", "test", "package"],
-         "quake": ["q_convert", "q_compile", "q_lightmaps", "q_routes", "q_test", "q_package"]}
+         "quake": ["q_convert", "q_compile", "q_lightmaps", "q_routes", "q_test", "q_package"],
+         "swtor": ["s_scan", "s_extract", "s_convert", "s_effects", "s_compile", "s_package", "s_test", "s_install"]}
 LABELS = {"prebake": "DevoGI prebake", "blend_export": "Blender export", "cook": "Cook (tworld + textures)",
           "blend_collision": "Collision, routes, spawns", "source_light": "Source lighting bake", "source": "wow.export + WoW data", "export": "Export (tiles -> tworld)", "collision": "Collision BSP + player starts",
           "lighting": "Lighting bake", "bsplight": "DevoGI lightmap bake", "test": "Game test", "package": "Package pk3",
           "q_convert": "Quake import (brushes, materials, entities)", "q_compile": "Compile (q3map2 bsp, vis, light)", "q_lightmaps": "Quake's own baked light",
-          "q_routes": "NicJK bot routes", "q_test": "Game test (screenshots, bots)", "q_package": "Package pk3"}
+          "q_routes": "NicJK bot routes", "q_test": "Game test (screenshots, bots)", "q_package": "Package pk3",
+          "s_scan": "Source index", "s_extract": "Extract (records, effects)", "s_convert": "Convert (Durasteel Studio)", "s_effects": "Effects", "s_compile": "Compile (Duracrete), bot routes",
+          "s_package": "Package pk3", "s_test": "Game test", "s_install": "Install"}
 
 DEFAULT_TEST = ("togglemenu; team free; wait 300; cg_thirdperson 1; cg_thirdpersonangle 0; wait 120; screenshot; wait 100; "
                 "cg_thirdpersonangle 180; wait 60; screenshot; wait 100; cg_thirdperson 0; noclip; wait 30; +moveup; wait 120; "
@@ -52,7 +56,8 @@ WOW_TEST_ARGS = ["+set", "r_tworld", "1", "+set", "r_tworldWoWLight", "1", "+set
 DEFAULT_OPTIONS = {"lighting": "devogi", "rays": 128, "shadow_size": 8192, "rebuild": False, "rebuild_collision": False,
                    "test": True, "test_cmds": DEFAULT_TEST, "package": True, "bsp_preset": "normal", "bsp_live": False,
                    "ship_bsp": True, "spec": "low", "guess": False, "q_light": "fast", "q_bots": 6,
-                   "blend_stages": ["cook", "blend_collision", "source_light"], "gi_mode": "bake", "tag": "mapforge"}
+                   "blend_stages": ["cook", "blend_collision", "source_light"], "gi_mode": "bake", "tag": "mapforge",
+                   "sw_compile": True, "sw_test": False, "sw_install": False}
 
 
 class StepError(Exception):
@@ -96,6 +101,8 @@ class Store:
                     if s["status"] in ("running", "paused"):
                         s["status"] = "interrupted"
                         s["msg"] = "the tool was closed while this ran; Retry continues here"
+            for k in STEPS.get(j["kind"], ()):              # (a job of an older version does not have every step of today)
+                j["steps"].setdefault(k, {"status": "skipped" if j["state"] == "done" else "pending", "msg": "", "progress": None, "started": None, "ended": None})
             self.jobs[jid] = j
             self.order.append(jid)
 
@@ -374,6 +381,8 @@ class Runner:
             if reset or s["status"] not in ("done", "skipped"):
                 if reset:  # run over: a recipe stage starts again from its first command
                     (j["result"].get("recipe_done") or {}).pop(k if k != "blend_collision" else "collision", None)
+                    if j["kind"] == "swtor":  # its steps keep a result whose input did not change, unless told to run again
+                        j["result"]["forced"] = sorted(set(j["result"].get("forced") or []) | {k})
                 s.update(status="pending", msg="", progress=None)
         j["state"] = "queued"
         self.store.save(j)
@@ -1170,7 +1179,41 @@ def step_q_test(ctx):
     ctx.run([py, "-u", "-m", "mapforge.quake.gametest", pk3, "--maps", m["name"], "--bots", str(bots)], cwd=ROOT, timeout=1800)
 
 
-STEP_FUNCS = {"q_convert": _quake("convert"), "q_compile": _quake("compile"), "q_lightmaps": _quake("lightmaps"), "q_routes": _quake("routes"),
+# --- SWTOR maps (mapforge/swtor): each step is the build module's own, as a process. A step whose input did not change is kept.
+def _swtor(step):
+    def f(ctx):
+        from .swtor import build as sb
+        o = ctx.job["options"]
+        if step in sb.STEPS[sb.STEPS.index("compile"):] and not o.get("sw_compile", True):
+            ctx.log("not wanted: this job ends with the conversion")
+            return "skipped"
+        if step in ("test", "install") and not o.get("sw_test"):
+            ctx.log("not wanted: no game test in this job" + (", and only a tested map is installed" if step == "install" else ""))
+            return "skipped"
+        if step == "install" and not o.get("sw_install"):
+            return "skipped"
+        m = ctx.job["map"]
+        args = [ctx.p("python") or "python", "-u", "-m", "mapforge.swtor", "build", m["project"], "--target", m["target"], "--steps", step, "--wait", "21600"]
+        forced = ctx.job["result"].get("forced") or []
+        if "s_" + step in forced:
+            args.append("--force")
+        try:
+            ctx.run(args, cwd=ROOT)
+        finally:
+            # (a stopped compile or test cannot take its own line out of bench.lock)
+            sb.drop_claim(os.path.join(ctx.p("swtor_work"), "projects", m["project"]), ctx.p("bench_lock"))
+        ctx.job["result"]["forced"] = [x for x in forced if x != "s_" + step]
+        r = Store._read(os.path.join(ctx.p("swtor_work"), "projects", m["project"], "state.json")) or {}
+        done = r.get(step if step in sb.SHARED else step + "." + m["target"]) or {}
+        res = done.get("result") or {}
+        ctx.job["result"].setdefault("swtor", {})[step] = {"message": done.get("message", ""), "broken": res.get("broken") or [], "pk3": res.get("pk3", ""),
+                                                           "losses": ["%s%s: %s" % ("%d " % x["count"] if x["count"] else "", x["what"], x["why"]) for x in res.get("losses") or []]}
+        ctx.progress(1.0, done.get("message", "")[:300])
+    return f
+
+
+STEP_FUNCS = {**{"s_" + s: _swtor(s) for s in ("scan", "extract", "convert", "effects", "compile", "package", "test", "install")},
+              "q_convert": _quake("convert"), "q_compile": _quake("compile"), "q_lightmaps": _quake("lightmaps"), "q_routes": _quake("routes"),
               "q_test": step_q_test, "q_package": _quake("package"),
               "blend_export": _blend_stage("blend_export"), "cook": _blend_stage("cook"),
               "blend_collision": _blend_stage("blend_collision"), "source_light": _blend_stage("source_light"),

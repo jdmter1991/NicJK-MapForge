@@ -121,6 +121,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not full.startswith(os.path.normpath(base)):
                     return self._send(403, {"error": "no"})
                 return self._file(full)
+            if p.startswith("/api/quake/local/"):
+                return self._quake_local("GET",p[len("/api/quake/local/"):],q)
             if p == "/api/quake/inventory":
                 from .quake import inventory as qinv
                 if not os.path.exists(qinv.DB):
@@ -164,13 +166,54 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     r = APP.cache_get(key) or {"error": str(e)}
                 return self._send(200, r)
+            if p.startswith("/api/swtor/"):
+                return self._swtor(lambda api: api.get(p[11:], q))
             return self._send(404, {"error": "unknown " + p})
         except Exception as e:
             return self._send(500, {"error": "%s: %s" % (type(e).__name__, e)})
 
+    def _swtor(self, call):
+        from .swtor import api, build as sb, library as sl, project as sp, studio as ss
+        try:
+            return self._send(200, call(api))
+        except (api.Bad, sp.ProjectError, sb.Failed, ss.WorkerError, sl.LibraryError) as e:
+            return self._send(400, {"error": str(e)})
+
+    def _swtor_post(self, name):
+        try:
+            b = self._body()
+        except ValueError as e:                          # (no JSON, or no text at all)
+            return self._send(400, {"error": "what was sent is no JSON: %s" % e})
+        # (a web page elsewhere could send a form here; the tool's own page has this origin or none)
+        o = self.headers.get("Origin")
+        if o and urllib.parse.urlparse(o).netloc != self.headers.get("Host"):
+            return self._send(403, {"error": "not from another site"})
+        return self._swtor(lambda api: api.post(name, b, APP.store, APP.runner))
+
+    def _quake_local(self,method,action,query=None):
+        try:
+            host=self.headers.get("Host","")
+            origin=self.headers.get("Origin")
+            if (urllib.parse.urlparse("//"+host).hostname not in ("localhost","127.0.0.1","::1")
+                or origin and urllib.parse.urlparse(origin).netloc!=host):
+                return self._send(403,{"error":"Use the local MapForge page"})
+            if method=="POST":
+                if self.headers.get_content_type()!="application/json" or not 0<=int(self.headers.get("Content-Length","0"))<=524288:
+                    return self._send(400,{"error":"Use a small JSON request"})
+                query=self._body()
+            from .quake import studio
+            result=studio.api(method,action,query)
+        except (ValueError,TypeError,KeyError,OSError) as exc:
+            return self._send(400,{"error":str(exc)[:480]})
+        return self._send(200,result)
+
     def do_POST(self):
         p = urllib.parse.urlparse(self.path).path
         try:
+            if p.startswith("/api/quake/local/"):
+                return self._quake_local("POST",p[len("/api/quake/local/"):])
+            if p.startswith("/api/swtor/"):
+                return self._swtor_post(p[11:])
             b = self._body()
             r, s = APP.runner, APP.store
             if p == "/api/jobs":

@@ -34,6 +34,18 @@ FIELDS = {
     "game_timeout": ("Game test timeout (s)", "The test game is ended after this many seconds."),
     "pk3_dir": ("pk3 output folder", "Packaged maps go here."),
     "pk3_dir_wow": ("WoW map pk3 install folder", "Optional: a finished WoW map's pk3 (its game test passed) is also copied here, e.g. your game's base folder; only while no game runs. Empty: not installed."),
+    "swtor_assets": ("SWTOR - Assets folder", "The Assets folder of Star Wars: The Old Republic, or the game's folder. Only read."),
+    "swtor_studio": ("SWTOR - Durasteel Studio", "Your own copy of Durasteel Studio (Mauii): the folder with modules/jka_classic/studio. It reads the archives and converts the maps, in its own process; nothing is written into it."),
+    "swtor_compiler": ("SWTOR - Duracrete", "duracrete.exe or its folder: the map compiler. Empty: the Studio's own compiler folder."),
+    "swtor_base_game": ("SWTOR - Jedi Academy base folder", "The base folder with the original assets0.pk3 to assets3.pk3. Maps are converted, compiled and checked against these files; only read."),
+    "swtor_work": ("SWTOR - work folder", "Source index, extracts, step states and the test homes."),
+    "swtor_out": ("SWTOR - output folder", "Exports, compiled maps and pk3s. Never a game's folder."),
+    "swtor_fx_tools": ("SWTOR - NicJK effect tools", "Optional: NicJK's tools folder (with swtorfx/pack.py). NicJK maps then carry the native effect files; empty: only their placements and a list of the effects they need."),
+    "swtor_fx_library": ("SWTOR - effect library", "Optional: the library folder of NicJK's effect workspace. A project can take whole collections of effects into its map's package."),
+    "swtor_fx_workspace": ("SWTOR - effect workspace", "Optional: the address of the running effect workspace (http://127.0.0.1:8830), to look at an effect from here."),
+    "swtor_nicjk": ("SWTOR - NicJK build for tests", "Optional: a NicJK build with the native SWTOR effects. Empty: the NicJK build above."),
+    "swtor_ja": ("SWTOR - original game for tests", "Folder with the original jamp.exe (1.01), for the test of base_ja maps."),
+    "swtor_install": ("SWTOR - install folder", "Optional: where the install step copies a map that passed its game test. Empty: maps are never installed."),
     "port": ("UI port", "The local port of this tool's interface (restart to apply)."),
 }
 
@@ -62,11 +74,24 @@ DEFAULTS = {
     "game_timeout": 300,
     "pk3_dir": "work/pk3",
     "pk3_dir_wow": "",
+    "swtor_assets": "",
+    "swtor_studio": "",
+    "swtor_compiler": "",
+    "swtor_base_game": "",
+    "swtor_work": "work/swtor",
+    "swtor_out": "work/swtor/out",
+    "swtor_fx_tools": "",
+    "swtor_fx_library": "",
+    "swtor_fx_workspace": "",
+    "swtor_nicjk": "",
+    "swtor_ja": "",
+    "swtor_install": "",
     "port": 8765,
 }
 
 PATH_KEYS = {"blender", "python", "wowexport_runtime", "staging_dir", "ja_map_tools", "devogi_tools", "devoq3map2", "ja_basepath",
-             "nicjk_build", "nicjk_build_wow", "ja_home", "bench_lock", "pk3_dir", "pk3_dir_wow"}
+             "nicjk_build", "nicjk_build_wow", "ja_home", "bench_lock", "pk3_dir", "pk3_dir_wow", "swtor_assets", "swtor_studio", "swtor_compiler",
+             "swtor_base_game", "swtor_work", "swtor_out", "swtor_fx_tools", "swtor_fx_library", "swtor_nicjk", "swtor_ja", "swtor_install"}
 
 
 def _read(path):
@@ -109,6 +134,7 @@ def path(c, key):
 
 def check(c):
     """Per setting: ok / missing / not set, for the settings panel."""
+    from .swtor import source, studio  # (they read this module)
     out = {}
     need = {
         "python": lambda p: os.path.isfile(p),
@@ -120,6 +146,15 @@ def check(c):
         "nicjk_build": lambda p: os.path.isfile(os.path.join(p, "nicjk.x86_64.exe")),
         "nicjk_build_wow": lambda p: os.path.isfile(os.path.join(p, "nicjk.x86_64.exe")),
         "bench_lock": lambda p: os.path.isdir(os.path.dirname(p)),
+        "swtor_assets": lambda p: bool(source.assets_of(p)),
+        "swtor_studio": lambda p: bool(studio.folder_of(p)),
+        "swtor_compiler": lambda p: bool(studio.compiler_of(p)),
+        "swtor_base_game": lambda p: os.path.isfile(os.path.join(p, "assets0.pk3")),
+        "swtor_fx_tools": lambda p: os.path.isfile(os.path.join(p, "swtorfx", "pack.py")),
+        "swtor_fx_library": lambda p: os.path.isdir(p),
+        "swtor_nicjk": lambda p: os.path.isfile(os.path.join(p, "nicjk.x86_64.exe")),
+        "swtor_ja": lambda p: os.path.isfile(os.path.join(p, "jamp.exe")),
+        "swtor_install": lambda p: os.path.isdir(p),
     }
     for k, test in need.items():
         p = path(c, k)

@@ -32,13 +32,16 @@ def release(path, mine):
             f.writelines(keep)
 
 
-def try_claim(path, tag, description, settle):
-    """Return a unique claim or None if another session owns the bench."""
+def try_claim(path, tag, description, settle, before=None):
+    """Return a unique claim or None if another session owns the bench. before(line) is called ahead of writing the line, so that
+    a caller that is ended during `settle` has left a note of it."""
     mine = "%s: %s [%s]" % (tag, description, uuid.uuid4().hex)
     mine = " ".join(mine.splitlines())
     with _locked(path) as f:
         if f.read().strip():
             return None
+        if before:
+            before(mine)
         f.write((mine + "\n").encode("utf-8"))
 
     # Other tools may append without using OS locks. Check for a collision

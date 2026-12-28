@@ -1,5 +1,13 @@
 work/
 config.local.json
+work_server.log
 __pycache__/
 *.pyc
-work_server.log
+artifacts/
+build/
+test-profile/
+test-error.txt
+desktop/bin/
+desktop/obj/
+desktop/*.ico
+MapForge.exe

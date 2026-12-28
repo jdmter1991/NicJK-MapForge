@@ -1,5 +1,9 @@
 # NicJK MapForge
 
+[Download MapForge for Windows x64](https://github.com/jdmter1991/NicJK-MapForge/releases/latest/download/MapForge-windows-x64.zip) · [Desktop build instructions](desktop/README.md)
+
+Extract the complete ZIP to a writable folder and run **MapForge.exe**. The download includes the Python service and UI. Set your paths in Settings. Bring your own game files. The SWTOR and experimental Quake importers are available alongside the WoW workflow.
+
 One tool with a user interface for the whole **game map → NicJK Jedi Academy map** pipeline:
 export a World of Warcraft map with our wow.export fork, build the cooked world (tworld) and the collision BSP,
 place the player starts, bake the lighting (sun shadow, vertex AO, DevoGI global illumination), test the map in
@@ -9,7 +13,8 @@ are suspended, for example while recording) and resumed.
 
 It also builds **maps made in Blender** with their own pipeline (the Naboo Theed port: `.blend` → cooked world,
 collision, bot routes, spawns, the source scene's own lighting, pk3), relights compiled **BSP maps** with DevoGI (DevoQ3Map2's `-devogi` lightmap bake), tests and packages them,
-and **prebakes** DevoGI lighting for many maps at once, like DevoJK's Precompile tool.
+and **prebakes** DevoGI lighting for many maps at once, like DevoJK's Precompile tool. Quake 1 maps and areas of
+Star Wars: The Old Republic have their own tabs.
 
 ![Queue with a finished map, its export summary, player starts and game-test contact sheet](docs/screenshots/queue_done.png)
 
@@ -156,6 +161,14 @@ NicJK maps: editable `.map` source recovered from the BSP, compiled with the map
 and a pk3. Scan finds every map in the Quake install; tick maps or whole campaigns and build them as queue jobs.
 Details: [docs/quake1.md](docs/quake1.md); single-player campaign status: [docs/quake1_campaigns.md](docs/quake1_campaigns.md).
 
+### SWTOR maps
+
+The **SWTOR** tab makes maps from the areas of your own Star Wars: The Old Republic installation, for NicJK (instanced
+world, shared collision, native effects) and for the original Jedi Academy (one ordinary BSP inside its limits). Pick an
+area, its rooms or a box on the plan, and the layers; your copy of Durasteel Studio reads the archives and exports,
+Duracrete compiles, both in processes of their own. The same on the command line: `python -m mapforge.swtor`.
+Details: [docs/swtor.md](docs/swtor.md).
+
 ### Shared machines
 
 The game test follows the `bench.lock` convention: it waits while the lock file has lines from anyone else or while
@@ -173,6 +186,7 @@ mapforge/                 server (standard library only)
   procs.py                process trees, suspend / resume (Windows)
   config.py               settings
   quake/                  Quake 1 importer: paks, BSP reader, brush recovery, materials, entities, bot routes, build, game test
+  swtor/                  SWTOR maps: project, source index, steps, limits, effect placements, package, what is missing, walk, game test; worker.py runs the user's Studio
 ui/                       the interface (HTML / CSS / JS, no build step)
 wowexport_scripts/        JavaScript run inside wow.export: status, data source, map and tile lists, export
 vendor/ja_map/            collision BSP writer + player starts (snapshot, GPL-2.0)
@@ -186,6 +200,8 @@ The interface uses a small JSON API that scripts can use too: `GET /api/state`, 
 (`{kind: "wow", map: {id, dir, name, title, quality, tiles}, options}`, `{kind: "list", text}` or
 `{kind: "bsp", map: {bsp, name}}`), `POST /api/jobs/<id>/{pause,resume,stop,retry,remove,up,down}`,
 `GET /api/log?job=&step=&offset=`, `POST /api/queue {running}`, `GET /api/wow/maps`, `GET /api/wow/tiles?dir=`.
+SWTOR maps: `GET /api/swtor/{status,areas,area,points,region,squares,assets,projects,project,report,effects,missing,doubles,log}`,
+`POST /api/swtor/{project,estimate,spawns,build,adopt,repeat,open}` (`mapforge/swtor/api.py`).
 
 ## Tested
 
@@ -211,6 +227,7 @@ changes*). Other wow.export instances are never touched.
 
 ## Known limits
 
+- SWTOR maps: see [docs/swtor.md](docs/swtor.md), section 7.
 - Prebake does not yet ask about bakes whose textures or shaders changed since (DevoJK's tool asks when it opens);
   `mapcompiler -devogi -check` tells. Sleep after the bake was not tried for real on the test machine (other work ran).
 - The game test uses the renderer set in Settings. A BSP map's DevoGI bake only shows in game with a renderer that

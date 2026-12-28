@@ -55,6 +55,9 @@ def classify(name, ents, campaign):
         return 'horde'
     if campaign in ('arena', 'fortress', 'qw', 'prox'):
         return 'mp'
+    # Several official hubs contain no monsters and plenty of deathmatch starts.
+    if 'trigger_changelevel' in cls and 'info_player_start' in cls and not n.startswith(('dm', 'hipdm', 'mgdm', 'e5dm')):
+        return 'sp'
     if n.startswith(('dm', 'hipdm', 'mgdm', 'e5dm')) or (mon == 0 and dm >= 2):
         return 'dm'
     if mon > 0 or 'trigger_changelevel' in cls:
@@ -160,9 +163,7 @@ def save_item(key, it):
 def sources_for(root, it):
     """search path for a map: id1 data first (palette, sounds), then its own game folder"""
     base = os.path.join(root, 'rerelease') if it['variant'] == 'rerelease' else root
-    srcs = game_sources(os.path.join(root, 'id1'))
-    if it['variant'] == 'rerelease':
-        srcs += game_sources(os.path.join(base, 'id1'))
+    srcs = game_sources(os.path.join(base, 'id1'))
     if it['game'] not in ('id1', 'custom'):
         srcs += game_sources(os.path.join(base, it['game']))
     return srcs

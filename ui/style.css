@@ -34,7 +34,8 @@ code { background: #0e0f12; padding: 0 4px; border-radius: 3px; color: #d9c08a; 
 .maplist div.m { padding: 3px 8px; cursor: pointer; display: flex; justify-content: space-between; gap: 8px; }
 .maplist div.m:hover { background: var(--panel2); } .maplist div.m.sel { background: #3a2f17; }
 .maplist .id { color: var(--muted); font-family: Consolas, monospace; font-size: 11px; }
-#tileCanvas { background: #0e0f12; border: 1px solid var(--line); border-radius: 4px; cursor: crosshair; display: block; margin-top: 4px; }
+#swInfo code, #swReport { overflow-wrap: anywhere; } #swReport .card { margin-top: 8px; } #swReport pre { max-height: 260px; overflow: auto; font-size: 11px; white-space: pre-wrap; } #swTune table { width: 100%; font-size: 12px; } #swTune input, #swTune select { width: 92px; } #swReport td:first-child { white-space: nowrap; vertical-align: top; }
+#tileCanvas, #swPlan { background: #0e0f12; border: 1px solid var(--line); border-radius: 4px; cursor: crosshair; display: block; margin-top: 4px; }
 details { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 6px; } summary { cursor: pointer; color: var(--accent); font-weight: 600; }
 .qhead { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; }
 .job { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-bottom: 6px; cursor: pointer; }

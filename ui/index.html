@@ -27,6 +27,7 @@
 			<button data-tab="bsp">BSP map</button>
 			<button data-tab="prebake">DevoGI prebake</button>
 			<button data-tab="quake">Quake 1</button>
+			<button data-tab="swtor">SWTOR</button>
 		</div>
 		<div class="panel" data-panel="wow">
 			<div class="row"><input id="mapSearch" placeholder="Search WoW maps (name, folder or id)..." autocomplete="off"><button id="mapsLoad" class="small">Load list</button></div>
@@ -106,6 +107,43 @@
 			</div>
 			<div class="row end"><button id="qOpenPk3" class="small">Open output folder</button><button id="qReport" class="small">Report</button><button id="qGo" class="primary">Build</button></div>
 		</div>
+		<div class="panel hidden" data-panel="swtor">
+			<p class="muted">Areas of your own Star Wars: The Old Republic as Jedi Academy maps. Your copy of Durasteel Studio (Mauii) reads the archives and converts, Duracrete compiles. Pick an area, its rooms or a box on the plan, and the target: <b>NicJK</b> (instanced world, shared collision, native effects) or <b>Base Jedi Academy</b> (one ordinary BSP inside the old limits). The maps hold data of the game: they are for your own use.</p>
+			<div id="swInfo" class="muted"></div>
+			<label>Studio starting map<select id="swRecipe"><option value="">Custom selection</option></select></label>
+            <label>Project<select id="swProject"><option value="">(new project)</option></select></label>
+			<input id="swFilter" placeholder="Search areas (planet, place, id)..." autocomplete="off">
+			<div id="swAreas" class="maplist"><div class="hint">loading...</div></div>
+			<div class="row tight"><button id="swAll" class="small">All rooms</button><span id="swCount" class="muted"></span></div>
+			<div id="swRooms" class="maplist"><div class="hint">Pick an area.</div></div>
+			<div class="row tight"><button id="swFit" class="small">Show all</button><button id="swNoBox" class="small">No box</button><button id="swNoStarts" class="small">No own starts</button><span id="swPos" class="muted"></span></div>
+			<canvas id="swPlan" width="448" height="360"></canvas>
+			<div class="muted">drag: a box &middot; Shift + click: a player start &middot; wheel: zoom. <span id="swStarts"></span></div>
+			<div id="swIn" class="muted"></div>
+			<div class="row tight"><button id="swSquares" class="small" title="An area that is too large for one map: cut it into squares, choose one">Squares of</button><input id="swSide" type="number" min="1" value="32" style="width:64px"><span class="muted">units</span><span id="swMarks" class="muted"></span></div>
+			<div id="swSquareList" class="maplist hidden"></div>
+			<div class="grid2">
+				<label>Box <span class="muted">(x0, z0, x1, z1[, y0, y1]; 1 = 310 map units)</span><input id="swBoxText" placeholder="none: the whole rooms"></label>
+				<label>Preset<select id="swPreset"></select></label>
+				<label>Title<input id="swTitle"></label>
+				<label>Name <span class="muted">(map: swtor_&lt;name&gt;)</span><input id="swId" maxlength="28" placeholder="from the title"></label>
+				<label>Doors<select id="swDoors"><option value="auto" selected>open where a room is behind</option><option value="open">all open</option><option value="closed">all closed (walls)</option></select></label>
+				<label>Bots (routes and test match)<input id="swBots" type="number" min="0" max="31" value="4"></label>
+			</div>
+			<div class="row" id="swTargets"></div>
+			<details><summary>Layers</summary><div class="grid2" id="swLayers"></div><label class="check"><input type="checkbox" id="swLegacy" checked> converted effects for clients without the native ones (.tfx)</label>
+				<label>Left out by id <span class="muted">(records, separated by spaces)</span><input id="swExcluded" autocomplete="off"></label></details>
+			<details><summary>What the presets change, own values</summary><div id="swTune"></div></details>
+			<details id="swFxBox"><summary>Effects</summary><div id="swCollections"></div><div class="row tight"><button id="swFxList" class="small">Effects of the project</button></div><div id="swFx" class="maplist hidden"></div></details>
+			<details><summary>Repeat a map from its manifest</summary><label>The .json beside a pk3<input id="swManifest" autocomplete="off"></label><div class="row end"><button id="swRepeat" class="small">Make the project</button></div><div id="swRepeated" class="muted"></div></details>
+			<div class="grid2">
+				<label class="check"><input type="checkbox" id="swCompile" checked> compile and package</label>
+				<label class="check"><input type="checkbox" id="swTest"> game test (starts the game)</label>
+				<label class="check"><input type="checkbox" id="swInstall" disabled> install after a passed test</label>
+			</div>
+			<div class="row end"><button id="swOpen" class="small">Open output folder</button><button id="swReportBtn" class="small">Report</button><button id="swSuggest" class="small">Suggest starts</button><button id="swEstimate" class="small">Estimate</button><button id="swSaveBtn" class="small">Save</button><button id="swGo" class="primary">Build</button></div>
+			<div id="swReport"></div>
+		</div>
 		<details id="opts" open>
 			<summary>Steps and options</summary>
 			<div class="grid2">
@@ -144,6 +182,9 @@
 </div>
 <div id="toast" class="hidden"></div>
 <div id="sleepBox" class="modal hidden"><div class="box small"><h2>Going to sleep in <span id="sleepN">30</span> s</h2><p class="muted">The prebake is finished.</p><div class="row end"><button id="sleepCancel">Cancel</button><button id="sleepNow" class="primary">Sleep now</button></div></div></div>
+<link rel="stylesheet" href="/ui/quake_local.css">
 <script src="/ui/app.js"></script>
+<script src="/ui/quake_local.js"></script>
+<script src="/ui/swtor.js"></script>
 </body>
 </html>

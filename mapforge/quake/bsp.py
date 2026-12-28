@@ -25,6 +25,8 @@ class Bsp:
                 raise ValueError('%s: not a Quake 1 BSP (version %r)' % (name, magic))
             self.version = 'BSP29'
         self.lumps = [struct.unpack_from('<ii', data, 4 + 8 * i) for i in range(15)]
+        if any(o < 0 or n < 0 or o + n > len(data) for o, n in self.lumps):
+            raise ValueError('BSP lump outside file')
         self._entities()
         self._planes()
         self._textures()
@@ -52,12 +54,16 @@ class Bsp:
         if not b:
             return
         n = struct.unpack_from('<i', b)[0]
+        if n < 0 or n > min(65536, len(b) // 4 - 1):
+            raise ValueError('bad miptex count')
         offs = struct.unpack_from('<%di' % n, b, 4)
         for o in offs:
             if o < 0:
                 self.textures.append({'name': '', 'w': 16, 'h': 16, 'pixels': None})
                 continue
             name, w, h, m0, _, _, _ = struct.unpack_from('<16sII4I', b, o)
+            if not (0 < w <= 16384 and 0 < h <= 16384 and w * h <= 67108864):
+                raise ValueError('bad miptex dimensions')
             name = name.split(b'\0')[0].decode('latin-1').lower().strip()
             if not name:
                 name = 'unnamed%d' % len(self.textures)
@@ -83,6 +89,15 @@ class Bsp:
         self.face_plane = fa['p'].astype(np.int64)
         self.face_side = fa['s'].astype(np.int64)
         self.face_texinfo = fa['ti'].astype(np.int64)
+        self.face_styles = fa['st']
+        self.face_light = fa['lo']
+        if (np.any(fa['fe'] < 0) or np.any(fa['ne'] < 0) or
+                np.any(fa['fe'].astype(np.int64) + fa['ne'] > len(se)) or
+                # Edge zero is traditionally reserved. Some qbsps leave it uninitialized.
+                np.any(np.abs(se) >= len(ed)) or np.any(ed[np.abs(se)] >= len(self.verts)) or
+                np.any(self.face_plane < 0) or np.any(self.face_plane >= len(self.plane_d)) or
+                np.any(self.face_texinfo < 0) or np.any(self.face_texinfo >= len(ti))):
+            raise ValueError('bad BSP face, vertex or edge reference')
         self.face_polys = []
         for fe, ne in zip(fa['fe'], fa['ne']):
             e = se[fe:fe + ne]
@@ -94,8 +109,8 @@ class Bsp:
             nd = np.dtype([('p', '<i4'), ('c', '<i2', 2), ('mins', '<i2', 3), ('maxs', '<i2', 3), ('ff', '<u2'), ('nf', '<u2')])
             ld = np.dtype([('contents', '<i4'), ('vis', '<i4'), ('mins', '<i2', 3), ('maxs', '<i2', 3), ('fm', '<u2'), ('nm', '<u2'), ('amb', 'u1', 4)])
         elif self.version == '2PSB':
-            nd = np.dtype([('p', '<i4'), ('c', '<i4', 2), ('mins', '<i2', 3), ('maxs', '<i2', 3), ('ff', '<u2'), ('nf', '<u2')])
-            ld = np.dtype([('contents', '<i4'), ('vis', '<i4'), ('mins', '<i2', 3), ('maxs', '<i2', 3), ('fm', '<u2'), ('nm', '<u2'), ('amb', 'u1', 4)])
+            nd = np.dtype([('p', '<i4'), ('c', '<i4', 2), ('mins', '<i2', 3), ('maxs', '<i2', 3), ('ff', '<u4'), ('nf', '<u4')])
+            ld = np.dtype([('contents', '<i4'), ('vis', '<i4'), ('mins', '<i2', 3), ('maxs', '<i2', 3), ('fm', '<u4'), ('nm', '<u4'), ('amb', 'u1', 4)])
         else:
             nd = np.dtype([('p', '<i4'), ('c', '<i4', 2), ('mins', '<f4', 3), ('maxs', '<f4', 3), ('ff', '<u4'), ('nf', '<u4')])
             ld = np.dtype([('contents', '<i4'), ('vis', '<i4'), ('mins', '<f4', 3), ('maxs', '<f4', 3), ('fm', '<u4'), ('nm', '<u4'), ('amb', 'u1', 4)])
@@ -104,17 +119,25 @@ class Bsp:
         c = nodes['c'].astype(np.int64)
         if self.version == 'BSP29':
             # children are signed 16 bit, but large maps store unsigned indices: values above the node count are leafs
-            c = np.where(c < 0, c, c)
             cu = nodes['c'].view('<u2').astype(np.int64).reshape(c.shape)
             nn = len(nodes)
             c = np.where(cu < nn, cu, cu - 65536)   # leaf: -1 - leafindex
         self.node_children = c
         leafs = np.frombuffer(self.lump(L_LEAFS), dtype=ld)
+        self.nodes, self.leafs = nodes, leafs
+        if (np.any(self.node_plane < 0) or np.any(self.node_plane >= len(self.plane_d)) or
+                np.any(c >= len(nodes)) or np.any(c < -len(leafs))):
+            raise ValueError('bad BSP node or leaf reference')
         self.leaf_contents = leafs['contents'].astype(np.int64)
 
     def _models(self):
         md = np.dtype([('mins', '<f4', 3), ('maxs', '<f4', 3), ('org', '<f4', 3), ('head', '<i4', 4), ('vl', '<i4'), ('ff', '<i4'), ('nf', '<i4')])
         m = np.frombuffer(self.lump(L_MODELS), dtype=md)
+        self.dmodels = m
+        if (not len(m) or np.any(m['ff'] < 0) or np.any(m['nf'] < 0) or
+                np.any(m['ff'].astype(np.int64) + m['nf'] > len(self.face_polys)) or
+                np.any(m['head'][:, 0] >= len(self.nodes))):
+            raise ValueError('bad BSP submodel range')
         self.models = [{'mins': r['mins'].astype(np.float64), 'maxs': r['maxs'].astype(np.float64),
                         'origin': r['org'].astype(np.float64), 'headnode': int(r['head'][0]),
                         'firstface': int(r['ff']), 'numfaces': int(r['nf'])} for r in m]

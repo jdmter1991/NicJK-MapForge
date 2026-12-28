@@ -96,15 +96,18 @@ def run(pk3s, maps, bots=6, bot_seconds=150, engine=STEAM, basepath=STEAM, shots
                 '+set', 'fs_game', 'nicjk', '+set', 'cl_renderer', 'rd-vulkant', '+set', 'r_mode', '-1', '+set', 'r_fullscreen', '0', '+set', 'r_ext_multisample', '0',
                 '+set', 'r_customwidth', '1280', '+set', 'r_customheight', '720', '+set', 's_volume', '0', '+set', 's_musicvolume', '0',
                 '+set', 'sv_pure', '0', '+set', 'sv_maxclients', '16', '+set', 'g_gametype', str(gametype), '+set', 'g_inactivity', '0',
+                '+set', 'net_ip', '127.0.0.1', '+set', 'sv_allowDownload', '0', '+set', 'cl_allowDownload', '0',
                 '+set', 'net_port', '29193', '+set', 'logfile', '2', '+set', 'g_log', 'games.log', '+set', 'g_logSync', '1', '+set', 'com_maxfps', '60', '+set', 'bot_minplayers', '0',
                 '+set', 'cg_sfxsabers', '3', '+devmap', m, '+exec', 'mf_quake_test.cfg']
         log('game:', m)
         t = time.time()
         try:
-            subprocess.run(args, cwd=HOME, timeout=240 + shots_per_map * 8 + bot_seconds * 2.5)
+            # run() terminates and waits for this child on timeout. Never kill
+            # other clients on the desktop by executable name.
+            subprocess.run(args, cwd=HOME, timeout=240 + shots_per_map * 8 + bot_seconds * 2.5,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except subprocess.TimeoutExpired:
             log('  timeout, killed')
-            subprocess.run(['taskkill', '/F', '/IM', 'nicjk.x86_64.exe', '/FI', 'WINDOWTITLE ne x'], capture_output=True)
         new = sorted([s for s in glob.glob(os.path.join(shots, '*')) if s not in before], key=os.path.getmtime)
         txt = open(qlog, encoding='utf-8', errors='replace').read() if os.path.exists(qlog) else ''
         res = {'seconds': round(time.time() - t), 'shots': [], 'errors': [], 'bots': {}}
@@ -159,6 +162,7 @@ def bot_match(m, bots, seconds, basepath, od):
     if os.path.exists(glog):
         os.remove(glog)
     args = [os.path.join(HOME, 'nicjkded.x86_64.exe'), '+set', 'fs_basepath', basepath, '+set', 'fs_homepath', HOME,
+            '+set', 'net_ip', '127.0.0.1', '+set', 'sv_allowDownload', '0',
             '+set', 'fs_game', 'nicjk', '+set', 'dedicated', '1', '+set', 'net_port', '29194', '+set', 'sv_maxclients', '16',
             '+set', 'g_gametype', '0', '+set', 'g_log', 'games.log', '+set', 'g_logSync', '1', '+set', 'g_inactivity', '0',
             '+set', 'fraglimit', '0', '+set', 'timelimit', '0', '+set', 'bot_minplayers', str(bots), '+set', 'sv_pure', '0',
@@ -169,7 +173,9 @@ def bot_match(m, bots, seconds, basepath, od):
     try:
         time.sleep(seconds + 20)
     finally:
-        subprocess.run(['taskkill', '/PID', str(p.pid), '/T', '/F'], capture_output=True)
+        if p.poll() is None:
+            p.terminate()
+        p.wait()
     gtxt = open(glog, encoding='utf-8', errors='replace').read() if os.path.exists(glog) else ''
     open(os.path.join(od, 'games.log'), 'w', encoding='utf-8').write(gtxt)
     r = bot_movement(gtxt)
