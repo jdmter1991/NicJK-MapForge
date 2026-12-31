@@ -32,3 +32,45 @@ jobs:
           name: MapForge-windows-x64
           path: artifacts/*.zip*
           if-no-files-found: error
+
+  latest:
+    needs: package
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-latest-build
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MapForge-windows-x64
+          path: dist
+      - name: Publish latest successful main build
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum --check MapForge-windows-x64.zip.sha256
+          files=(MapForge-windows-x64.zip MapForge-windows-x64.zip.sha256)
+          for file in "${files[@]}"; do test -s "$file"; done
+          # Never roll back the download when an older run finishes late.
+          head=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on main. Skipping publication."
+            exit 0
+          fi
+          tag=latest-build
+          title="MapForge latest build"
+          notes="Built from $GITHUB_SERVER_URL/$GH_REPO/commit/$GITHUB_SHA by [GitHub Actions]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true --silent
+            gh release edit "$tag" --title "$title" --notes "$notes" --latest
+          else
+            gh release create "$tag" "${files[@]}" --target "$GITHUB_SHA" --title "$title" --notes "$notes" --latest
+          fi

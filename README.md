@@ -1,6 +1,6 @@
 # NicJK MapForge
 
-[Download MapForge for Windows x64](https://github.com/jdmter1991/NicJK-MapForge/releases/latest/download/MapForge-windows-x64.zip) · [Desktop build instructions](desktop/README.md)
+[Download MapForge for Windows x64](https://github.com/jdmter1991/NicJK-MapForge/releases/download/latest-build/MapForge-windows-x64.zip) · [Desktop build instructions](desktop/README.md)
 
 Extract the complete ZIP to a writable folder and run **MapForge.exe**. The download includes the Python service and UI. Set your paths in Settings. Bring your own game files. The SWTOR and experimental Quake importers are available alongside the WoW workflow.
 
